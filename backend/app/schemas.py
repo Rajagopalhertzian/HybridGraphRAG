@@ -29,6 +29,8 @@ class ChatRequest(BaseModel):
     graph_depth: int = Field(default=2, ge=1, le=3)
 
 class Citation(BaseModel):
+    citation_type: Literal["vector", "graph"] = "vector"
+    citation_label: str = ""
     document_id: str
     filename: str
     page_number: int
