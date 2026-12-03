@@ -46,17 +46,16 @@ def store_claims(workspace_id: str, document_id: str, chunk_id: str, claims: lis
         driver.close()
 
 def graph_search(workspace_id: str, entity_names: list[str], limit: int = 20, document_ids: list[str] | None = None):
-    if not entity_names:
-        return []
+
     driver = GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_username, settings.neo4j_password))
     try:
         with driver.session() as session:
             result = session.run(
                 'MATCH (e:Entity {workspace_id:$ws})-[:SUBJECT_OF|OBJECT_OF]-(c:Claim) '
-                'WHERE e.canonical_name IN $names AND ($doc_ids IS NULL OR c.document_id IN $doc_ids) '
+                'WHERE ($names IS NULL OR any(term IN $names WHERE toLower(e.canonical_name) CONTAINS term)) AND ($doc_ids IS NULL OR c.document_id IN $doc_ids) '
                 'RETURN DISTINCT c.subject AS subject, c.predicate AS predicate, c.object AS object, '
                 'c.document_id AS document_id, c.chunk_id AS chunk_id LIMIT $limit',
-                ws=workspace_id, names=entity_names, limit=limit, doc_ids=document_ids
+                ws=workspace_id, names=[n.lower() for n in entity_names] if entity_names else None, limit=limit, doc_ids=document_ids
             )
             return [dict(row) for row in result]
     finally:
