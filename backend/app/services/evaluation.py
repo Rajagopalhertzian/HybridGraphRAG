@@ -20,12 +20,12 @@ def _rank_metrics(retrieved, expected, k):
     return {"precision_at_k":precision,"recall_at_k":recall,"mrr_at_k":rr,"ndcg_at_k":dcg/ideal if ideal else None}
 
 def run_evaluation(db,run):
-    run.status="running";run.started_at=datetime.now(timezone.utc);db.commit()
     cases=json.loads(run.dataset_snapshot_json or "[]")
+    run.status="running";run.started_at=datetime.now(timezone.utc);run.total_cases=len(cases);run.current_case=0;run.progress=0;db.commit()
     selected=json.loads(run.document_ids_json or "[]")
     aggregate={mode:{"n":0,"det":{},"ragas":{},"latencies":[]} for mode in ("vector","graph","hybrid")}
     try:
-        for case in cases:
+        for case_index,case in enumerate(cases,1):
             db.refresh(run)
             if run.status=="cancelled": return
             case_id=case["id"];question=case["question"];reference=case.get("reference_answer","")
@@ -72,13 +72,13 @@ def run_evaluation(db,run):
                     if value is not None:bucket["det"].setdefault(name,[]).append(value)
                 for name,result in ragas_scores.items():
                     if result.get("score") is not None:bucket["ragas"].setdefault(name,[]).append(result["score"])
-            db.commit()
+            run.current_case=case_index;run.progress=int(case_index/max(len(cases),1)*100);db.commit()
         summary={}
         for mode,b in aggregate.items():
             summary[mode]={"sample_count":b["n"],"deterministic_metrics":{k:_stats(v) for k,v in b["det"].items()},
                 "ragas_metrics":{k:{"mean":_mean(v),"scored_count":len(v)} for k,v in b["ragas"].items()},
                 "mean_latency_ms":_mean(b["latencies"])}
-        run.summary_json=json.dumps(summary);run.status="completed"
+        run.summary_json=json.dumps(summary);run.status="completed";run.progress=100
     except Exception as exc:
         run.status="failed";run.error=str(exc)[:2000]
     finally:
