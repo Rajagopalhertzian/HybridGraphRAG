@@ -73,7 +73,7 @@ def run_evaluation(db,run):
                     ragas_scores={"runner":{"score":None,"status":"skipped","reason":"RAGAS disabled in configuration" if not settings.ragas_enabled else "GROQ_API_KEY is not configured"}}
                 graph_metrics=_graph_metrics(claims,case) if mode in {"graph","hybrid"} else {}
                 metrics={**deterministic,"graph_specific":graph_metrics,"ragas":ragas_scores,"answerable":case.get("answerable",True)}
-                db.add(EvaluationResult(run_id=run.id,case_id=case_id,question=question,retrieval_mode=mode,
+                db.add(EvaluationResult(run_id=run.id,case_id=case_id,question=question,answer=answer,reference_answer=reference,retrieval_mode=mode,
                     retrieved_chunk_ids_json=json.dumps([str(x.get("chunk_id")) for x in retrieved]),
                     evidence_json=json.dumps({"chunks":retrieved,"graph_claims":claims},default=str),metrics_json=json.dumps(metrics),
                     latency_ms=latency))
