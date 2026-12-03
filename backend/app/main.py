@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -20,8 +21,12 @@ async def lifespan(app: FastAPI):
     # Alembic is run by the container entrypoint before serving; create_all is retained
     # for test/dev SQLite startup and only creates missing tables.
     Base.metadata.create_all(bind=engine)
-    try: ensure_collection()
-    except Exception as exc: app.state.qdrant_error=str(exc)
+    for attempt in range(10):
+        try:
+            ensure_collection();app.state.qdrant_error=None;break
+        except Exception as exc:
+            app.state.qdrant_error=str(exc)[:300]
+            if attempt<9: await asyncio.sleep(2)
     # Recover queued/processing documents whose RQ job was lost or failed across restart.
     db=SessionLocal()
     try:
