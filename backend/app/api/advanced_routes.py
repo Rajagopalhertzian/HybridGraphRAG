@@ -78,9 +78,10 @@ def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None
         doc=owned_document(db,document_id,user)
         if doc.workspace_id!=workspace_id: raise HTTPException(404,"Document not found")
     names=query_entities(q) if q else []
-    claims=graph_search(workspace_id,names,limit=300,document_ids=[document_id] if document_id else None)
-    if not claims and not q:
-        # Empty query returns no fabricated nodes; Neo4j browse API is added below.
+    indexed=db.scalars(select(Document.id).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
+    scope=[document_id] if document_id else indexed
+    claims=graph_search(workspace_id,names,limit=300,document_ids=scope)
+    if not claims:
         return {"nodes":[],"edges":[],"message":"No graph claims match this workspace or document yet."}
     nodes={}
     edges=[]
