@@ -75,7 +75,7 @@ def run_evaluation(db,run):
             db.commit()
         summary={}
         for mode,b in aggregate.items():
-            summary[mode]={"sample_count":b["n"],"deterministic_metrics":{k:_mean(v) for k,v in b["det"].items()},
+            summary[mode]={"sample_count":b["n"],"deterministic_metrics":{k:_stats(v) for k,v in b["det"].items()},
                 "ragas_metrics":{k:{"mean":_mean(v),"scored_count":len(v)} for k,v in b["ragas"].items()},
                 "mean_latency_ms":_mean(b["latencies"])}
         run.summary_json=json.dumps(summary);run.status="completed"
@@ -108,3 +108,10 @@ def _graph_metrics(claims,case):
     return {"entity_precision":entity_precision,"entity_recall":entity_recall,"entity_f1":entity_f1,
             "relation_precision":relation_precision,"relation_recall":relation_recall,"relation_f1":relation_f1,
             "gold_relation_coverage":relation_recall,"graph_claim_count":len(claims)}
+
+def _stats(values):
+    n=len(values);mean=_mean(values)
+    if n<2:return {"mean":mean,"sample_count":n,"approx_ci95":None}
+    variance=sum((x-mean)**2 for x in values)/(n-1)
+    margin=1.96*math.sqrt(variance/n)
+    return {"mean":mean,"sample_count":n,"approx_ci95":[max(0.0,mean-margin),min(1.0,mean+margin)]}
