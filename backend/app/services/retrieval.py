@@ -15,7 +15,7 @@ def retrieve(db: Session, workspace_id: str, question: str, top_k: int = 6,
     dense = vector_store.search(workspace_id, question, limit=max(top_k * 3, 12),
                                 document_ids=document_ids)
     conditions = [Chunk.workspace_id == workspace_id, Document.status == "indexed"]
-    if document_ids:
+    if document_ids is not None:
         conditions.append(Document.id.in_(document_ids))
     rows = db.execute(select(Chunk, Document).join(Document, Chunk.document_id == Document.id)
         .where(*conditions)).all()
@@ -42,7 +42,7 @@ def retrieve(db: Session, workspace_id: str, question: str, top_k: int = 6,
     for cid in sorted(fused, key=fused.get, reverse=True)[:top_k]:
         item = payloads[cid]
         doc = db.get(Document, item["document_id"]) if item["document_id"] else None
-        if doc and doc.workspace_id == workspace_id and doc.status == "indexed" and (not document_ids or doc.id in document_ids):
+        if doc and doc.workspace_id == workspace_id and doc.status == "indexed" and (document_ids is None or doc.id in document_ids):
             item.update({"filename": doc.filename, "score": fused[cid]})
             output.append(item)
     if include_trace:
