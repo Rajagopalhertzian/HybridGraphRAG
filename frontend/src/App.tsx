@@ -2,7 +2,7 @@ import {useCallback,useEffect,useState} from "react";
 import {BrainCircuit,LayoutDashboard,Files,MessageSquare,Network,Settings,Upload,Send,LogIn,Database,Activity,RefreshCw,Trash2,Eye,Plus,Download,CheckCircle2,AlertCircle,Clock,Pencil,ShieldCheck,UserPlus} from "lucide-react";
 
 const API=import.meta.env.VITE_API_URL||"http://localhost:8001/api/v1";
-type Doc={id:string;filename:string;access_mode:string;status:string;stage:string;progress:number;file_size:number;page_count:number;chunk_count:number;token_count:number;entity_count:number;relation_count:number;duration_ms:number;error?:string|null};
+type Doc={id:string;filename:string;access_mode:string;status:string;stage:string;progress:number;file_size:number;page_count:number;chunk_count:number;token_count:number;entity_count:number;created_at:string;relation_count:number;duration_ms:number;error?:string|null};
 type Conversation={id:string;title:string};
 type Case={question:string;reference_answer?:string;reference_chunk_ids?:string[];answerable?:boolean;category?:string;difficulty?:string};
 type Node={id:string;label:string;source_document_id?:string;source_chunk_id?:string};
