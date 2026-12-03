@@ -5,7 +5,7 @@ image = (
     .pip_install_from_requirements("backend/requirements.txt")
     .add_local_dir("backend/app", remote_path="/root/app")
 )
-modal_app = modal.App("graphintel")
+modal_app = modal.App("hybridgraphrag")
 
 @modal_app.function(
     image=image,
