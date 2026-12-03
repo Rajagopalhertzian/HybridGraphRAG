@@ -93,6 +93,18 @@ class GoldenDataset(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     cases: Mapped[list["GoldenCase"]] = relationship(back_populates="dataset", cascade="all, delete-orphan")
+    versions: Mapped[list["GoldenDatasetVersion"]] = relationship(back_populates="dataset", cascade="all, delete-orphan")
+
+class GoldenDatasetVersion(Base):
+    __tablename__ = "golden_dataset_versions"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    dataset_id: Mapped[str] = mapped_column(ForeignKey("golden_datasets.id", ondelete="CASCADE"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    snapshot_json: Mapped[str] = mapped_column(Text, default="[]")
+    created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    dataset: Mapped[GoldenDataset] = relationship(back_populates="versions")
+    __table_args__ = (UniqueConstraint("dataset_id","version"),)
 
 class GoldenCase(Base):
     __tablename__ = "golden_cases"
@@ -118,6 +130,7 @@ class EvaluationRun(Base):
     status: Mapped[str] = mapped_column(String(20), default="queued")
     top_k: Mapped[int] = mapped_column(Integer, default=6)
     dataset_version: Mapped[int] = mapped_column(Integer, default=1)
+    dataset_snapshot_json: Mapped[str] = mapped_column(Text, default="[]")
     build_version: Mapped[str] = mapped_column(String(80), default="local")
     document_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     model_name: Mapped[str] = mapped_column(String(120), default="")
@@ -133,7 +146,8 @@ class EvaluationResult(Base):
     __tablename__ = "evaluation_results"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     run_id: Mapped[str] = mapped_column(ForeignKey("evaluation_runs.id", ondelete="CASCADE"), index=True)
-    case_id: Mapped[str] = mapped_column(ForeignKey("golden_cases.id", ondelete="CASCADE"), index=True)
+    case_id: Mapped[str] = mapped_column(String(36), index=True)
+    question: Mapped[str] = mapped_column(Text, default="")
     retrieval_mode: Mapped[str] = mapped_column(String(20))
     retrieved_chunk_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     evidence_json: Mapped[str] = mapped_column(Text, default="[]")
