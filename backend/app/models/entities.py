@@ -72,6 +72,7 @@ class Conversation(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     title: Mapped[str] = mapped_column(String(255), default="New conversation")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    messages: Mapped[list["Message"]] = relationship(back_populates="conversation", cascade="all, delete-orphan")
 
 class Message(Base):
     __tablename__ = "messages"
@@ -80,6 +81,7 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(20))
     content: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    conversation: Mapped[Conversation] = relationship(back_populates="messages")
 
 class GoldenDataset(Base):
     __tablename__ = "golden_datasets"
@@ -131,7 +133,7 @@ class EvaluationResult(Base):
     __tablename__ = "evaluation_results"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     run_id: Mapped[str] = mapped_column(ForeignKey("evaluation_runs.id", ondelete="CASCADE"), index=True)
-    case_id: Mapped[str] = mapped_column(ForeignKey("golden_cases.id"), index=True)
+    case_id: Mapped[str] = mapped_column(ForeignKey("golden_cases.id", ondelete="CASCADE"), index=True)
     retrieval_mode: Mapped[str] = mapped_column(String(20))
     retrieved_chunk_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     evidence_json: Mapped[str] = mapped_column(Text, default="[]")
@@ -143,7 +145,7 @@ class AnswerFeedback(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
-    message_id: Mapped[str | None] = mapped_column(ForeignKey("messages.id"), nullable=True)
+    message_id: Mapped[str | None] = mapped_column(ForeignKey("messages.id", ondelete="SET NULL"), nullable=True)
     rating: Mapped[str] = mapped_column(String(20))
     reason: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
