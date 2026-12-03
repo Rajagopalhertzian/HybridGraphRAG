@@ -15,6 +15,11 @@ services:
   redis:
     image: redis:7-alpine
     ports: ["6380:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
   qdrant:
     image: qdrant/qdrant:v1.13.2
     ports: ["6335:6333", "6336:6335"]
@@ -28,6 +33,8 @@ services:
   backend:
     build: ./backend
     env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
     ports: ["8001:8000"]
     volumes: ["./uploads:/app/uploads"]
     depends_on:
@@ -36,6 +43,20 @@ services:
       qdrant:
         condition: service_started
       neo4j:
+        condition: service_started
+      redis:
+        condition: service_healthy
+  worker:
+    build: ./backend
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    command: ["rq", "worker", "-u", "redis://redis:6379/0", "--with-scheduler", "ingestion", "evaluation"]
+    volumes: ["./uploads:/app/uploads"]
+    depends_on:
+      redis:
+        condition: service_healthy
+      backend:
         condition: service_started
   frontend:
     build: ./frontend
