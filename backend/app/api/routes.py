@@ -140,9 +140,10 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         if not set(payload.document_ids).issubset(set(allowed_ids)):
             raise HTTPException(400, "One or more selected documents are not indexed or permitted in this workspace")
         allowed_ids=payload.document_ids
-    evidence = [] if payload.retrieval_mode == "graph" else retrieve(db, workspace_id, payload.question, payload.top_k,
-        mode="vector" if payload.retrieval_mode == "vector" else "hybrid",
-        document_ids=allowed_ids)
+    retrieval_details={}
+    if payload.retrieval_mode=="graph": evidence=[]
+    else: evidence,retrieval_details=retrieve(db,workspace_id,payload.question,payload.top_k,
+        mode="vector" if payload.retrieval_mode=="vector" else "hybrid",document_ids=allowed_ids,include_trace=True)
     claims = []
     if payload.retrieval_mode in {"graph", "hybrid"}:
         try:
@@ -178,8 +179,10 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     db.commit(); db.refresh(assistant_message)
     context_chars=sum(len(x.get("text","")) for x in evidence)+sum(len(str(x)) for x in graph_evidence)
     trace={"mode":payload.retrieval_mode,"workspace_id":workspace_id,"document_filter":allowed_ids,
-        "vector_candidates":len(evidence) if payload.retrieval_mode!="graph" else 0,
-        "graph_claims":len(graph_evidence),"final_context_sources":len(evidence)+len(graph_evidence),
+        "vector_candidates":retrieval_details.get("vector_candidates",[]),
+        "lexical_candidates":retrieval_details.get("lexical_candidates",[]),
+        "rrf_results":retrieval_details.get("rrf_results",[]),
+        "graph_claims":graph_evidence,"final_context_sources":len(evidence)+len(graph_evidence),
         "estimated_context_tokens":context_chars//4,"latency_ms":round((time.perf_counter()-started)*1000,2)}
     strategy=([payload.retrieval_mode] if payload.retrieval_mode=="graph" else
         ["dense"]+(["bm25"] if payload.retrieval_mode=="hybrid" else [])+(["graph"] if claims else []))
