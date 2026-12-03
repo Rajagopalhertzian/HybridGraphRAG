@@ -1,4 +1,4 @@
-# GraphIntel
+# GraphRag
 
 Multi-tenant enterprise document intelligence starter using FastAPI, React, Qdrant, Neo4j, PostgreSQL, Groq and Docker Compose.
 
