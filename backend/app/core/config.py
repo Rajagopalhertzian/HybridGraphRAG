@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     code_version: str = "local"
     ragas_enabled: bool = True
     api_rate_limit_per_minute: int = 120
+    cors_origins: str = "http://localhost:5173"
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
