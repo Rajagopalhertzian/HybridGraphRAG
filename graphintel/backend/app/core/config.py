@@ -1,7 +1,7 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
-    app_name: str = "GraphIntel"
+    app_name: str = "HybridGraphRAG"
     environment: str = "development"
     secret_key: str = "change-me"
     access_token_expire_minutes: int = 60
