@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     neo4j_uri: str = "bolt://localhost:7687"
     neo4j_username: str = "neo4j"
     neo4j_password: str = "graphintel-dev-password"
+    redis_url: str = "redis://localhost:6379/0"
+    job_timeout_seconds: int = 1800
+    evaluation_timeout_seconds: int = 7200
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
