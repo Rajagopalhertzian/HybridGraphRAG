@@ -140,7 +140,7 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         if not set(payload.document_ids).issubset(set(allowed_ids)):
             raise HTTPException(400, "One or more selected documents are not indexed or permitted in this workspace")
         allowed_ids=payload.document_ids
-    evidence = retrieve(db, workspace_id, payload.question, payload.top_k,
+    evidence = [] if payload.retrieval_mode == "graph" else retrieve(db, workspace_id, payload.question, payload.top_k,
         mode="vector" if payload.retrieval_mode == "vector" else "hybrid",
         document_ids=allowed_ids)
     claims = []
