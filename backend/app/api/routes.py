@@ -1,4 +1,4 @@
-import os, uuid, hashlib, time
+import os, uuid, hashlib, time, json
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy import select
@@ -18,7 +18,7 @@ router = APIRouter()
 
 def audit(db,user,workspace_id,action,resource_type,resource_id,metadata=None):
     db.add(AuditEvent(workspace_id=workspace_id,user_id=user.id,action=action,resource_type=resource_type,
-        resource_id=str(resource_id),metadata_json=__import__("json").dumps(metadata or {})))
+        resource_id=str(resource_id),metadata_json=json.dumps(metadata or {})))
 
 def require_workspace(db: Session, workspace_id: str, user: User):
     membership = db.scalar(select(WorkspaceMember).where(
@@ -51,7 +51,7 @@ def create_workspace(payload: WorkspaceCreate, db: Session = Depends(get_db), us
     ws = Workspace(owner_id=user.id, name=payload.name)
     db.add(ws); db.flush()
     db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="owner"))
-    db.commit(); db.refresh(ws)
+    db.flush(); audit(db,user,ws.id,"workspace.created","workspace",ws.id);db.commit(); db.refresh(ws)
     return WorkspaceResponse(id=ws.id, name=ws.name)
 
 @router.get("/workspaces")
