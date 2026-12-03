@@ -41,7 +41,7 @@ def require_document_access(db: Session, document, user: User, permission: str =
     if not member:
         raise HTTPException(404,"Document not found")
     workspace=db.get(Workspace,document.workspace_id)
-    if document.access_mode!="restricted" or document.uploaded_by==user.id or (workspace and workspace.owner_id==user.id):
+    if (document.access_mode!="restricted" and permission=="read") or document.uploaded_by==user.id or (workspace and workspace.owner_id==user.id):
         return document
     grant=db.scalar(select(DocumentPermission).where(DocumentPermission.document_id==document.id,
         DocumentPermission.user_id==user.id))
