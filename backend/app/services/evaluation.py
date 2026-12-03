@@ -45,14 +45,14 @@ def run_evaluation(db,run):
                 deterministic=_rank_metrics(retrieved,expected,run.top_k)
                 contexts=[x.get("text","") for x in retrieved]
                 ragas_scores={}
-                if settings.groq_api_key:
+                if settings.ragas_enabled and settings.groq_api_key:
                     try:
                         from app.services.ragas_runner import score_ragas
                         ragas_scores=score_ragas(case.question,answer,contexts,case.reference_answer or "")
                     except Exception as exc:
                         ragas_scores={"runner":{"score":None,"status":"error","reason":str(exc)[:500]}}
                 else:
-                    ragas_scores={"runner":{"score":None,"status":"skipped","reason":"GROQ_API_KEY is not configured"}}
+                    ragas_scores={"runner":{"score":None,"status":"skipped","reason":"RAGAS disabled in configuration" if not settings.ragas_enabled else "GROQ_API_KEY is not configured"}}
                 graph_metrics=_graph_metrics(claims,case) if mode=="graph" else {}
                 metrics={**deterministic,"graph_specific":graph_metrics,"ragas":ragas_scores,"answerable":case.answerable}
                 db.add(EvaluationResult(run_id=run.id,case_id=case.id,retrieval_mode=mode,
