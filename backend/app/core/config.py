@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     job_timeout_seconds: int = 1800
     evaluation_timeout_seconds: int = 7200
+    code_version: str = "local"
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
