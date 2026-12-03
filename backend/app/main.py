@@ -1,30 +1,48 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
 from app.core.config import settings
-from app.core.database import Base, engine
+from app.core.database import Base, engine, SessionLocal
 from app.models import entities
 from app.api.routes import router
+from app.api.advanced_routes import router as advanced_router
 from app.services.vector_store import ensure_collection
+from app.services.jobs import redis_connection
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Alembic is run by the container entrypoint before serving; create_all is retained
+    # for test/dev SQLite startup and only creates missing tables.
     Base.metadata.create_all(bind=engine)
-    try:
-        ensure_collection()
-    except Exception as exc:
-        app.state.qdrant_error = str(exc)
+    try: ensure_collection()
+    except Exception as exc: app.state.qdrant_error=str(exc)
     yield
 
-app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"],
-                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
-app.include_router(router, prefix="/api/v1")
+app=FastAPI(title=settings.app_name,version="0.2.0",lifespan=lifespan)
+app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173"],allow_credentials=True,
+    allow_methods=["*"],allow_headers=["*"])
+app.include_router(router,prefix="/api/v1")
+app.include_router(advanced_router,prefix="/api/v1")
 
 @app.get("/health/live")
 def live():
-    return {"status": "alive"}
+    return {"status":"alive"}
 
 @app.get("/health/ready")
 def ready():
-    return {"status": "ready"}
+    checks={}
+    try:
+        with engine.connect() as conn: conn.execute(text("SELECT 1"))
+        checks["database"]="ok"
+    except Exception as exc: checks["database"]=str(exc)[:180]
+    try:
+        redis_connection().ping(); checks["redis"]="ok"
+    except Exception as exc: checks["redis"]=str(exc)[:180]
+    try:
+        from app.services.vector_store import client
+        client().get_collections(); checks["qdrant"]="ok"
+    except Exception as exc: checks["qdrant"]=str(exc)[:180]
+    ready=all(v=="ok" for v in checks.values())
+    if not ready: raise HTTPException(503,{"status":"not_ready","dependencies":checks})
+    return {"status":"ready","dependencies":checks}
