@@ -70,3 +70,4 @@ def process_document(db, document_id: str):
             doc.error = str(exc)[:2000]
             doc.duration_ms = int((time.perf_counter()-started)*1000)
             db.commit()
+        raise
