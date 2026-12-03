@@ -181,7 +181,7 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     audit(db,user,workspace_id,"chat.answered","conversation",conversation.id,{"retrieval_mode":payload.retrieval_mode,"source_count":len(evidence)+len(graph_evidence)})
     db.commit(); db.refresh(assistant_message)
     context_chars=sum(len(x.get("text","")) for x in evidence)+sum(len(str(x)) for x in graph_evidence)
-    trace={"mode":payload.retrieval_mode,"workspace_id":workspace_id,"document_filter":allowed_ids,
+    trace={"mode":payload.retrieval_mode,"workspace_id":workspace_id,"document_filter":allowed_ids,"graph_depth":payload.graph_depth,
         "vector_candidates":retrieval_details.get("vector_candidates",[]),
         "lexical_candidates":retrieval_details.get("lexical_candidates",[]),
         "rrf_results":retrieval_details.get("rrf_results",[]),
