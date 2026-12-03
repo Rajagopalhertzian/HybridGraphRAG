@@ -64,6 +64,7 @@ class GoldenCaseCreate(BaseModel):
 class EvaluationCreate(BaseModel):
     dataset_id: str
     top_k: int = Field(default=6, ge=1, le=20)
+    dataset_version: int | None = Field(default=None, ge=1)
     document_ids: list[str] = Field(default_factory=list)
 
 class FeedbackCreate(BaseModel):
