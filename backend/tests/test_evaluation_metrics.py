@@ -9,7 +9,7 @@ def test_retrieval_metrics_rank_relevant_chunks():
 
 def test_retrieval_metrics_empty_gold_is_not_fake_recall():
     scores = retrieval_metrics(["chunk-a"], [], k=5)
-    assert scores["precision_at_k"] == 0.2
+    assert scores["precision_at_k"] == 0.0
     assert scores["recall_at_k"] is None
     assert scores["mrr_at_k"] == 0.0
 
