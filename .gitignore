@@ -3,12 +3,14 @@
 !.env.example
 __pycache__/
 *.py[cod]
+.pytest_cache/
 .venv/
 venv/
 node_modules/
 dist/
 uploads/
 data/
+*.db
 *.pdf
 *.log
 .vscode/
