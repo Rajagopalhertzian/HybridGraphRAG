@@ -158,8 +158,8 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         conversation = Conversation(workspace_id=workspace_id, user_id=user.id, title=payload.question[:100])
         db.add(conversation); db.flush()
     db.add(Message(conversation_id=conversation.id, role="user", content=payload.question))
-    db.add(Message(conversation_id=conversation.id, role="assistant", content=answer))
-    db.commit()
+    assistant_message=Message(conversation_id=conversation.id, role="assistant", content=answer)
+    db.add(assistant_message); db.commit(); db.refresh(assistant_message)
     context_chars=sum(len(x.get("text","")) for x in evidence)+sum(len(str(x)) for x in graph_evidence)
     trace={"mode":payload.retrieval_mode,"workspace_id":workspace_id,"document_filter":allowed_ids,
         "vector_candidates":len(evidence) if payload.retrieval_mode!="graph" else 0,
@@ -169,7 +169,7 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         ["dense"]+(["bm25"] if payload.retrieval_mode=="hybrid" else [])+(["graph"] if claims else []))
     return ChatResponse(answer=answer,strategy=strategy,citations=citations,
         evidence_quality="supported" if (evidence or claims) else "insufficient_evidence",
-        conversation_id=conversation.id,graph_evidence=graph_evidence,retrieval_trace=trace)
+        conversation_id=conversation.id,message_id=assistant_message.id,graph_evidence=graph_evidence,retrieval_trace=trace)
 
 @router.get("/conversations")
 def conversations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
