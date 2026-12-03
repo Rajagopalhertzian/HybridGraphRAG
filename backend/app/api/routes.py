@@ -80,7 +80,8 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...),
                    file_path=path, file_hash=digest, status="queued", file_size=len(content), stage="queued", progress=0)
     db.add(doc); db.commit()
     try:
-        enqueue_ingestion(doc_id)
+        job=enqueue_ingestion(doc_id)
+        doc.ingestion_job_id=job.id; db.commit()
     except Exception as exc:
         doc.status = "failed"; doc.stage = "queue_unavailable"; doc.error = f"Unable to enqueue ingestion: {exc}"[:2000]
         db.commit()
