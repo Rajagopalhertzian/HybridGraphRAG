@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     job_timeout_seconds: int = 1800
     evaluation_timeout_seconds: int = 7200
     code_version: str = "local"
+    ragas_enabled: bool = True
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
 settings = Settings()
