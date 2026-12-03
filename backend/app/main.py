@@ -43,9 +43,10 @@ async def lifespan(app: FastAPI):
                 job=Job.fetch(f"evaluation:{run.id}",connection=job_queue("evaluation").connection)
                 state=job.get_status(refresh=True).value
                 if state in {"queued","started","deferred","scheduled"}: continue
+                job.delete()
             except Exception: state="missing"
             run.status="queued";run.error="Recovered after worker interruption"
-            enqueue_evaluation(run.id);db.commit()
+            db.commit();enqueue_evaluation(run.id)
     except Exception as exc:
         app.state.evaluation_recovery_error=str(exc)[:300]
     finally: db.close()
