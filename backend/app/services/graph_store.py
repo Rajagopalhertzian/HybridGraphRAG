@@ -66,15 +66,18 @@ def graph_search(workspace_id: str, entity_names: list[str], limit: int = 20,
                 ws=workspace_id,names=names,doc_ids=document_ids,limit=limit)
             claims=[dict(row) for row in direct]
             if depth>=2:
-                expanded=session.run(
-                    'MATCH path=(start:Entity {workspace_id:$ws})-[:SUBJECT_OF|OBJECT_OF*2..4]-(finish:Entity {workspace_id:$ws}) '
+                max_relationships=4 if depth==2 else 6
+                path_query=(
+                    'MATCH path=(start:Entity {workspace_id:$ws})-[:SUBJECT_OF|OBJECT_OF*2..'
+                    + str(max_relationships) + ']-(finish:Entity {workspace_id:$ws}) '
                     'WHERE ($names IS NULL OR any(term IN $names WHERE toLower(start.canonical_name) CONTAINS term)) '
                     'WITH path UNWIND [node IN nodes(path) WHERE node:Claim] AS c '
                     'WHERE c.workspace_id=$ws AND ($doc_ids IS NULL OR c.document_id IN $doc_ids) '
                     'RETURN DISTINCT c.subject AS subject,c.predicate AS predicate,c.object AS object,'
                     'c.document_id AS document_id,c.chunk_id AS chunk_id,length(path)/2 AS hop_count,'
-                    '[node IN nodes(path) WHERE node:Entity | node.canonical_name] AS path_entities LIMIT $limit',
-                    ws=workspace_id,names=names,doc_ids=document_ids,limit=limit)
+                    '[node IN nodes(path) WHERE node:Entity | node.canonical_name] AS path_entities LIMIT $limit'
+                )
+                expanded=session.run(path_query,ws=workspace_id,names=names,doc_ids=document_ids,limit=limit)
                 claims.extend(dict(row) for row in expanded)
             unique={}
             for claim in claims:
