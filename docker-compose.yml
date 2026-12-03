@@ -51,7 +51,7 @@ services:
     env_file: .env
     environment:
       REDIS_URL: redis://redis:6379/0
-    command: ["rq", "worker", "-u", "redis://redis:6379/0", "ingestion", "evaluation"]
+    command: ["rq", "worker", "-u", "redis://redis:6379/0", "--with-scheduler", "ingestion", "evaluation"]
     volumes: ["./uploads:/app/uploads"]
     depends_on:
       redis:
