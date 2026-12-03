@@ -7,8 +7,8 @@ from app.core.config import settings
 from app.services.jobs import redis_connection
 
 logger=logging.getLogger("hybridgraphrag.http")
-REQUESTS=Counter("hybridgraphrag_http_requests_total","HTTP requests","method route status")
-LATENCY=Histogram("hybridgraphrag_http_request_duration_seconds","HTTP request latency","method route")
+REQUESTS=Counter("hybridgraphrag_http_requests_total","HTTP requests",["method","route","status"])
+LATENCY=Histogram("hybridgraphrag_http_request_duration_seconds","HTTP request latency",["method","route"])
 
 async def observability_middleware(request:Request,call_next):
     supplied=request.headers.get("x-request-id","")
