@@ -22,3 +22,5 @@ alembic==1.14.1
 
 openai>=1.68,<3
 ragas==0.4.4
+
+prometheus-client==0.21.1
