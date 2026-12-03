@@ -1,14 +1,14 @@
 import os, uuid, hashlib
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from app.core.database import get_db, SessionLocal
+from app.core.database import get_db
 from app.core.security import get_current_user, hash_password, verify_password, create_access_token
 from app.models.entities import User, Workspace, WorkspaceMember, Document, Conversation, Message
 from app.schemas import RegisterRequest, LoginRequest, TokenResponse, WorkspaceCreate, WorkspaceResponse, ChatRequest, ChatResponse, Citation
 from app.core.config import settings
-from app.services.ingestion import process_document
+from app.services.jobs import enqueue_ingestion
 from app.services.retrieval import retrieve, query_entities
 from app.services.graph_store import graph_search, delete_document_claims
 from app.services.generation import generate_answer
@@ -55,15 +55,8 @@ def list_workspaces(db: Session = Depends(get_db), user: User = Depends(get_curr
     rows = db.execute(select(Workspace).join(WorkspaceMember).where(WorkspaceMember.user_id == user.id)).scalars().all()
     return [{"id": w.id, "name": w.name} for w in rows]
 
-def run_ingestion(document_id: str):
-    db = SessionLocal()
-    try:
-        process_document(db, document_id)
-    finally:
-        db.close()
-
 @router.post("/workspaces/{workspace_id}/documents")
-async def upload_document(workspace_id: str, background: BackgroundTasks, file: UploadFile = File(...),
+async def upload_document(workspace_id: str, file: UploadFile = File(...),
                           db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     require_workspace(db, workspace_id, user)
     if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
@@ -84,16 +77,21 @@ async def upload_document(workspace_id: str, background: BackgroundTasks, file: 
     with open(path, "wb") as handle:
         handle.write(content)
     doc = Document(id=doc_id, workspace_id=workspace_id, uploaded_by=user.id, filename=filename,
-                   file_path=path, file_hash=digest, status="queued")
+                   file_path=path, file_hash=digest, status="queued", file_size=len(content), stage="queued", progress=0)
     db.add(doc); db.commit()
-    background.add_task(run_ingestion, doc_id)
+    try:
+        enqueue_ingestion(doc_id)
+    except Exception as exc:
+        doc.status = "failed"; doc.stage = "queue_unavailable"; doc.error = f"Unable to enqueue ingestion: {exc}"[:2000]
+        db.commit()
+        raise HTTPException(503, "Ingestion queue is unavailable; use Retry after Redis/worker recovery")
     return {"document_id": doc_id, "status": "queued", "duplicate": False}
 
 @router.get("/workspaces/{workspace_id}/documents")
 def list_documents(workspace_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     require_workspace(db, workspace_id, user)
     docs = db.scalars(select(Document).where(Document.workspace_id == workspace_id).order_by(Document.created_at.desc())).all()
-    return [{"id": d.id, "filename": d.filename, "status": d.status, "error": d.error} for d in docs]
+    return [{"id": d.id, "filename": d.filename, "status": d.status, "stage": d.stage, "progress": d.progress, "file_size": d.file_size, "page_count": d.page_count, "chunk_count": d.chunk_count, "entity_count": d.entity_count, "relation_count": d.relation_count, "duration_ms": d.duration_ms, "created_at": d.created_at, "updated_at": d.updated_at, "error": d.error} for d in docs]
 
 @router.get("/documents/{document_id}")
 def get_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -101,7 +99,7 @@ def get_document(document_id: str, db: Session = Depends(get_db), user: User = D
     if not doc:
         raise HTTPException(404, "Document not found")
     require_workspace(db, doc.workspace_id, user)
-    return {"id": doc.id, "filename": doc.filename, "status": doc.status, "error": doc.error}
+    return {"id": doc.id, "filename": doc.filename, "status": doc.status, "stage": doc.stage, "progress": doc.progress, "file_size": doc.file_size, "page_count": doc.page_count, "chunk_count": doc.chunk_count, "entity_count": doc.entity_count, "relation_count": doc.relation_count, "duration_ms": doc.duration_ms, "error": doc.error}
 
 @router.delete("/documents/{document_id}")
 def remove_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -120,10 +118,15 @@ def remove_document(document_id: str, db: Session = Depends(get_db), user: User 
 @router.post("/workspaces/{workspace_id}/chat", response_model=ChatResponse)
 def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     require_workspace(db, workspace_id, user)
-    evidence = retrieve(db, workspace_id, payload.question, payload.top_k)
+    if payload.document_ids:
+        allowed = db.scalars(select(Document.id).where(Document.workspace_id == workspace_id, Document.id.in_(payload.document_ids), Document.status == "indexed")).all()
+        if set(allowed) != set(payload.document_ids):
+            raise HTTPException(400, "One or more selected documents are not indexed in this workspace")
+    evidence = retrieve(db, workspace_id, payload.question, payload.top_k, mode="vector" if payload.retrieval_mode == "vector" else "hybrid", document_ids=payload.document_ids)
     claims = []
-    try: claims = graph_search(workspace_id, query_entities(payload.question))
+    try: claims = graph_search(workspace_id, query_entities(payload.question), document_ids=payload.document_ids) if payload.retrieval_mode in {"graph", "hybrid"} else []
     except Exception: claims = []
+    if payload.retrieval_mode == "graph": evidence = []
     answer = generate_answer(payload.question, evidence, claims)
     citations = [Citation(document_id=e["document_id"], filename=e["filename"], page_number=e["page_number"],
                           chunk_id=e["chunk_id"], quote=e["text"][:500]) for e in evidence]
@@ -137,8 +140,8 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     db.add(Message(conversation_id=conversation.id, role="user", content=payload.question))
     db.add(Message(conversation_id=conversation.id, role="assistant", content=answer))
     db.commit()
-    return ChatResponse(answer=answer, strategy=["dense", "bm25"] + (["graph"] if claims else []),
-                        citations=citations, evidence_quality="supported" if evidence else "insufficient_evidence")
+    return ChatResponse(answer=answer, strategy=([payload.retrieval_mode] if payload.retrieval_mode == "graph" else ["dense"] + (["bm25"] if payload.retrieval_mode == "hybrid" else []) + (["graph"] if claims else []),
+                        citations=citations, evidence_quality="supported" if (evidence or claims) else "insufficient_evidence", conversation_id=conversation.id)
 
 @router.get("/conversations")
 def conversations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
