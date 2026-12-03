@@ -6,7 +6,7 @@ from rq import Queue, Retry
 from app.core.config import settings
 
 @lru_cache
- def redis_connection():
+def redis_connection():
     return Redis.from_url(settings.redis_url, socket_connect_timeout=3, socket_timeout=5)
 
 def job_queue(name: str = "hybridgraphrag"):
