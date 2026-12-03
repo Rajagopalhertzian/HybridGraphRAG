@@ -39,4 +39,4 @@ Never use the included development secrets in production.
 
 ## Modal deployment entrypoint
 
-`modal_app.py` defines the ASGI deployment entrypoint. Create a Modal Secret named `graphintel-secrets` containing the production environment variables, then deploy from the repository root with `modal deploy modal_app.py`. This entrypoint is a deployment starting point; external database connectivity, private networking, object storage, worker dispatch, and production scaling still require environment-specific validation.
+`modal_app.py` defines the ASGI deployment entrypoint. Use the existing Modal Secret named `graphintel-secrets` containing the production environment variables, then deploy from the repository root with `modal deploy modal_app.py`. This entrypoint is a deployment starting point; external database connectivity, private networking, object storage, worker dispatch, and production scaling still require environment-specific validation.
