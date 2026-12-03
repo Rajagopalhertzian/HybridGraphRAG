@@ -17,6 +17,10 @@ from app.services.retrieval import query_entities
 
 router=APIRouter()
 
+def audit(db,user,workspace_id,action,resource_type,resource_id,metadata=None):
+    db.add(AuditEvent(workspace_id=workspace_id,user_id=user.id,action=action,resource_type=resource_type,
+        resource_id=str(resource_id),metadata_json=json.dumps(metadata or {})))
+
 def workspace_or_404(db, workspace_id, user):
     member=db.scalar(select(WorkspaceMember.id).where(WorkspaceMember.workspace_id==workspace_id,
         WorkspaceMember.user_id==user.id))
@@ -48,7 +52,7 @@ def rename_document(document_id:str, payload:dict, db:Session=Depends(get_db), u
     if access_mode is not None:
         if access_mode not in {"workspace","restricted"}: raise HTTPException(422,"access_mode must be workspace or restricted")
         doc.access_mode=access_mode
-    db.commit()
+    db.commit(); audit(db,user,doc.workspace_id,"document.updated","document",doc.id,{"access_mode":doc.access_mode}); db.commit()
     return {"id":doc.id,"filename":doc.filename}
 
 @router.post("/documents/{document_id}/retry")
@@ -62,6 +66,7 @@ def retry_document(document_id:str, db:Session=Depends(get_db), user:User=Depend
     except Exception as exc:
         doc.status="failed"; doc.stage="queue_unavailable"; doc.error=str(exc)[:2000]; db.commit()
         raise HTTPException(503,"Ingestion queue unavailable")
+    audit(db,user,doc.workspace_id,"document.requeued","document",doc.id);db.commit()
     return {"id":doc.id,"status":"queued"}
 
 @router.post("/documents/{document_id}/reindex")
@@ -154,7 +159,7 @@ def create_feedback(payload:FeedbackCreate,db:Session=Depends(get_db),user:User=
 def create_dataset(workspace_id:str,payload:DatasetCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     workspace_or_404(db,workspace_id,user)
     d=GoldenDataset(workspace_id=workspace_id,created_by=user.id,name=payload.name,description=payload.description)
-    db.add(d); db.commit(); return {"id":d.id,"name":d.name,"version":d.version,"case_count":0}
+    db.add(d); db.flush(); audit(db,user,workspace_id,"dataset.created","dataset",d.id);db.commit(); return {"id":d.id,"name":d.name,"version":d.version,"case_count":0}
 
 @router.get("/workspaces/{workspace_id}/datasets")
 def list_datasets(workspace_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -180,14 +185,14 @@ def add_case(dataset_id:str,payload:GoldenCaseCreate,db:Session=Depends(get_db),
         reference_chunk_ids_json=json.dumps(payload.reference_chunk_ids),required_entities_json=json.dumps(payload.required_entities),
         required_relations_json=json.dumps(payload.required_relations),answerable=payload.answerable,
         category=payload.category,difficulty=payload.difficulty)
-    db.add(case); d.version+=1; db.commit()
+    db.add(case); d.version+=1; audit(db,user,d.workspace_id,"dataset.case_added","golden_case",case.id,{"dataset_id":d.id});db.commit()
     return {"id":case.id,"dataset_version":d.version}
 
 @router.delete("/datasets/{dataset_id}/cases/{case_id}")
 def delete_case(dataset_id:str,case_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     d=owned_dataset(db,dataset_id,user); case=db.get(GoldenCase,case_id)
     if not case or case.dataset_id!=d.id: raise HTTPException(404,"Case not found")
-    db.delete(case); d.version+=1; db.commit(); return {"deleted":True,"version":d.version}
+    db.delete(case); d.version+=1; audit(db,user,d.workspace_id,"dataset.case_deleted","golden_case",case_id,{"dataset_id":d.id});db.commit(); return {"deleted":True,"version":d.version}
 
 @router.post("/datasets/{dataset_id}/import")
 async def import_cases(dataset_id:str,file:UploadFile=File(...),db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -209,7 +214,7 @@ async def import_cases(dataset_id:str,file:UploadFile=File(...),db:Session=Depen
             required_relations_json=json.dumps(arr("required_relations")),answerable=str(row.get("answerable","true")).lower()!="false",
             category=str(row.get("category","direct")),difficulty=str(row.get("difficulty","medium"))))
         added+=1
-    d.version+=1; db.commit(); return {"imported":added,"version":d.version}
+    d.version+=1; audit(db,user,d.workspace_id,"dataset.imported","dataset",d.id,{"count":added});db.commit(); return {"imported":added,"version":d.version}
 
 @router.get("/datasets/{dataset_id}/export")
 def export_dataset(dataset_id:str,format:str="jsonl",db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -229,12 +234,16 @@ def export_dataset(dataset_id:str,format:str="jsonl",db:Session=Depends(get_db),
 def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     workspace_or_404(db,workspace_id,user); d=owned_dataset(db,payload.dataset_id,user)
     if d.workspace_id!=workspace_id: raise HTTPException(400,"Dataset belongs to another workspace")
-    indexed_ids=db.scalars(select(Document.id).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
-    if payload.document_ids and not set(payload.document_ids).issubset(set(indexed_ids)): raise HTTPException(400,"Evaluation document filter contains non-indexed or foreign documents")
+    indexed_docs=db.scalars(select(Document).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
+    indexed_ids=[]
+    for doc in indexed_docs:
+        try: require_document_access(db,doc,user,"read");indexed_ids.append(doc.id)
+        except HTTPException: continue
+    if payload.document_ids and not set(payload.document_ids).issubset(set(indexed_ids)): raise HTTPException(400,"Evaluation document filter contains non-indexed or unauthorized documents")
     run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
         document_ids_json=json.dumps(payload.document_ids),model_name=settings.groq_model,
         dataset_version=d.version,build_version=settings.code_version)
-    db.add(run); db.commit()
+    db.add(run); db.flush();audit(db,user,workspace_id,"evaluation.created","evaluation",run.id,{"dataset_id":d.id,"dataset_version":d.version});db.commit()
     try: enqueue_evaluation(run.id)
     except Exception as exc:
         run.status="failed"; run.error=f"Queue unavailable: {exc}"[:2000]; db.commit()
@@ -269,7 +278,7 @@ def cancel_evaluation(run_id:str,db:Session=Depends(get_db),user:User=Depends(ge
             job=Job.fetch(f"evaluation:{run.id}",connection=job_queue("evaluation").connection)
             job.cancel()
         except Exception: pass
-        run.status="cancelled"; db.commit()
+        run.status="cancelled";audit(db,user,run.workspace_id,"evaluation.cancelled","evaluation",run.id);db.commit()
     return {"id":run.id,"status":run.status}
 
 @router.get("/evaluations/{run_id}/export")
@@ -320,7 +329,7 @@ def grant_document_permission(document_id:str,payload:DocumentPermissionCreate,d
     grant=db.scalar(select(DocumentPermission).where(DocumentPermission.document_id==doc.id,DocumentPermission.user_id==payload.user_id))
     if grant: grant.permission=payload.permission
     else: db.add(DocumentPermission(document_id=doc.id,user_id=payload.user_id,permission=payload.permission))
-    doc.access_mode="restricted";db.commit()
+    doc.access_mode="restricted";audit(db,user,doc.workspace_id,"document.acl_granted","document",doc.id,{"target_user_id":payload.user_id,"permission":payload.permission});db.commit()
     return {"document_id":doc.id,"user_id":payload.user_id,"permission":payload.permission,"access_mode":doc.access_mode}
 
 @router.delete("/documents/{document_id}/permissions/{target_user_id}")
@@ -328,7 +337,8 @@ def revoke_document_permission(document_id:str,target_user_id:str,db:Session=Dep
     doc=owned_document(db,document_id,user)
     if not can_manage_document(db,doc,user): raise HTTPException(403,"Only document owner/uploader can manage ACL grants")
     grant=db.scalar(select(DocumentPermission).where(DocumentPermission.document_id==doc.id,DocumentPermission.user_id==target_user_id))
-    if grant: db.delete(grant);db.commit()
+    if grant: db.delete(grant)
+    audit(db,user,doc.workspace_id,"document.acl_revoked","document",doc.id,{"target_user_id":target_user_id});db.commit()
     return {"revoked":True}
 
 @router.get("/workspaces/{workspace_id}/audit")
