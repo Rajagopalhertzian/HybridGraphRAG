@@ -1,0 +1,146 @@
+import os, uuid, hashlib
+from pathlib import Path
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, BackgroundTasks
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from app.core.database import get_db, SessionLocal
+from app.core.security import get_current_user, hash_password, verify_password, create_access_token
+from app.models.entities import User, Workspace, WorkspaceMember, Document, Conversation, Message
+from app.schemas import RegisterRequest, LoginRequest, TokenResponse, WorkspaceCreate, WorkspaceResponse, ChatRequest, ChatResponse, Citation
+from app.core.config import settings
+from app.services.ingestion import process_document
+from app.services.retrieval import retrieve, query_entities
+from app.services.graph_store import graph_search, delete_document_claims
+from app.services.generation import generate_answer
+from app.services.vector_store import delete_document as delete_vectors
+
+router = APIRouter()
+
+def require_workspace(db: Session, workspace_id: str, user: User):
+    membership = db.scalar(select(WorkspaceMember).where(
+        WorkspaceMember.workspace_id == workspace_id, WorkspaceMember.user_id == user.id))
+    if not membership:
+        raise HTTPException(404, "Workspace not found")
+    return db.get(Workspace, workspace_id)
+
+@router.post("/auth/register", response_model=TokenResponse)
+def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+    if db.scalar(select(User).where(User.email == payload.email.lower())):
+        raise HTTPException(409, "Email already registered")
+    user = User(email=payload.email.lower(), password_hash=hash_password(payload.password))
+    db.add(user); db.commit(); db.refresh(user)
+    return TokenResponse(access_token=create_access_token(user.id))
+
+@router.post("/auth/login", response_model=TokenResponse)
+def login(payload: LoginRequest, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == payload.email.lower()))
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(401, "Invalid email or password")
+    return TokenResponse(access_token=create_access_token(user.id))
+
+@router.get("/auth/me")
+def me(user: User = Depends(get_current_user)):
+    return {"id": user.id, "email": user.email}
+
+@router.post("/workspaces", response_model=WorkspaceResponse)
+def create_workspace(payload: WorkspaceCreate, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    ws = Workspace(owner_id=user.id, name=payload.name)
+    db.add(ws); db.flush()
+    db.add(WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="owner"))
+    db.commit(); db.refresh(ws)
+    return WorkspaceResponse(id=ws.id, name=ws.name)
+
+@router.get("/workspaces")
+def list_workspaces(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = db.execute(select(Workspace).join(WorkspaceMember).where(WorkspaceMember.user_id == user.id)).scalars().all()
+    return [{"id": w.id, "name": w.name} for w in rows]
+
+def run_ingestion(document_id: str):
+    db = SessionLocal()
+    try:
+        process_document(db, document_id)
+    finally:
+        db.close()
+
+@router.post("/workspaces/{workspace_id}/documents")
+async def upload_document(workspace_id: str, background: BackgroundTasks, file: UploadFile = File(...),
+                          db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    require_workspace(db, workspace_id, user)
+    if not file.filename or Path(file.filename).suffix.lower() != ".pdf":
+        raise HTTPException(400, "Only PDF files are supported in this initial release")
+    content = await file.read()
+    if len(content) > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, "File exceeds upload limit")
+    if not content.startswith(b"%PDF"):
+        raise HTTPException(400, "Invalid PDF signature")
+    digest = hashlib.sha256(content).hexdigest()
+    duplicate = db.scalar(select(Document).where(Document.workspace_id == workspace_id, Document.file_hash == digest))
+    if duplicate:
+        return {"document_id": duplicate.id, "status": duplicate.status, "duplicate": True}
+    os.makedirs(settings.upload_dir, exist_ok=True)
+    doc_id = str(uuid.uuid4())
+    filename = Path(file.filename).name.replace("/", "_").replace(chr(92), "_")
+    path = os.path.join(settings.upload_dir, f"{doc_id}_{filename}")
+    with open(path, "wb") as handle:
+        handle.write(content)
+    doc = Document(id=doc_id, workspace_id=workspace_id, uploaded_by=user.id, filename=filename,
+                   file_path=path, file_hash=digest, status="queued")
+    db.add(doc); db.commit()
+    background.add_task(run_ingestion, doc_id)
+    return {"document_id": doc_id, "status": "queued", "duplicate": False}
+
+@router.get("/workspaces/{workspace_id}/documents")
+def list_documents(workspace_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    require_workspace(db, workspace_id, user)
+    docs = db.scalars(select(Document).where(Document.workspace_id == workspace_id).order_by(Document.created_at.desc())).all()
+    return [{"id": d.id, "filename": d.filename, "status": d.status, "error": d.error} for d in docs]
+
+@router.get("/documents/{document_id}")
+def get_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    doc = db.get(Document, document_id)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    require_workspace(db, doc.workspace_id, user)
+    return {"id": doc.id, "filename": doc.filename, "status": doc.status, "error": doc.error}
+
+@router.delete("/documents/{document_id}")
+def remove_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    doc = db.get(Document, document_id)
+    if not doc:
+        raise HTTPException(404, "Document not found")
+    require_workspace(db, doc.workspace_id, user)
+    try: delete_vectors(doc.id)
+    except Exception: pass
+    try: delete_document_claims(doc.id)
+    except Exception: pass
+    if os.path.exists(doc.file_path): os.remove(doc.file_path)
+    db.delete(doc); db.commit()
+    return {"deleted": True}
+
+@router.post("/workspaces/{workspace_id}/chat", response_model=ChatResponse)
+def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    require_workspace(db, workspace_id, user)
+    evidence = retrieve(db, workspace_id, payload.question, payload.top_k)
+    claims = []
+    try: claims = graph_search(workspace_id, query_entities(payload.question))
+    except Exception: claims = []
+    answer = generate_answer(payload.question, evidence, claims)
+    citations = [Citation(document_id=e["document_id"], filename=e["filename"], page_number=e["page_number"],
+                          chunk_id=e["chunk_id"], quote=e["text"][:500]) for e in evidence]
+    if payload.conversation_id:
+        conversation = db.get(Conversation, payload.conversation_id)
+        if not conversation or conversation.workspace_id != workspace_id or conversation.user_id != user.id:
+            raise HTTPException(404, "Conversation not found")
+    else:
+        conversation = Conversation(workspace_id=workspace_id, user_id=user.id, title=payload.question[:100])
+        db.add(conversation); db.flush()
+    db.add(Message(conversation_id=conversation.id, role="user", content=payload.question))
+    db.add(Message(conversation_id=conversation.id, role="assistant", content=answer))
+    db.commit()
+    return ChatResponse(answer=answer, strategy=["dense", "bm25"] + (["graph"] if claims else []),
+                        citations=citations, evidence_quality="supported" if evidence else "insufficient_evidence")
+
+@router.get("/conversations")
+def conversations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = db.scalars(select(Conversation).where(Conversation.user_id == user.id).order_by(Conversation.created_at.desc())).all()
+    return [{"id": c.id, "workspace_id": c.workspace_id, "title": c.title} for c in rows]
