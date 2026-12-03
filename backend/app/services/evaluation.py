@@ -1,66 +1,78 @@
-"""Reproducible evaluation runner. Retrieval metrics are deterministic; judged metrics are explicitly marked unavailable until configured."""
+"""Asynchronous, persisted Vector/Graph/Hybrid benchmark with deterministic and RAGAS scores."""
 import math, time, json
 from datetime import datetime, timezone
 from sqlalchemy import select
 from app.models.entities import GoldenCase, EvaluationResult, EvaluationRun
-from app.services.retrieval import retrieve
+from app.services.retrieval import retrieve, query_entities
 from app.services.generation import generate_answer
 from app.services.graph_store import graph_search
-from app.services.retrieval import query_entities
 
 def _rank_metrics(retrieved, expected, k):
-    relevant = set(expected or [])
-    ids = [str(x.get("chunk_id")) for x in retrieved[:k]]
-    hits = [1 if x in relevant else 0 for x in ids]
-    precision = sum(hits) / k
-    recall = sum(hits) / max(len(relevant), 1) if relevant else None
-    rr = next((1 / i for i, hit in enumerate(hits, 1) if hit), 0.0)
-    dcg = sum(hit / math.log2(i + 1) for i, hit in enumerate(hits, 1))
-    ideal = sum(1 / math.log2(i + 1) for i in range(1, min(len(relevant), k) + 1))
-    return {"precision_at_k": precision, "recall_at_k": recall, "mrr_at_k": rr,
-            "ndcg_at_k": dcg / ideal if ideal else None}
+    relevant=set(expected or [])
+    ids=[str(x.get("chunk_id")) for x in retrieved[:k]]
+    hits=[1 if x in relevant else 0 for x in ids]
+    precision=sum(hits)/k
+    recall=sum(hits)/len(relevant) if relevant else None
+    rr=next((1/i for i,hit in enumerate(hits,1) if hit),0.0)
+    dcg=sum(hit/math.log2(i+1) for i,hit in enumerate(hits,1))
+    ideal=sum(1/math.log2(i+1) for i in range(1,min(len(relevant),k)+1))
+    return {"precision_at_k":precision,"recall_at_k":recall,"mrr_at_k":rr,"ndcg_at_k":dcg/ideal if ideal else None}
 
-def run_evaluation(db, run):
-    run.status = "running"; run.started_at = datetime.now(timezone.utc); db.commit()
-    cases = db.scalars(select(GoldenCase).where(GoldenCase.dataset_id == run.dataset_id)).all()
-    selected_document_ids = json.loads(run.document_ids_json or "[]") or None
-    scores = {mode: {"n": 0, "precision": [], "recall": [], "mrr": [], "ndcg": [], "latency_ms": []}
-              for mode in ("vector", "graph", "hybrid")}
+def run_evaluation(db,run):
+    run.status="running";run.started_at=datetime.now(timezone.utc);db.commit()
+    cases=db.scalars(select(GoldenCase).where(GoldenCase.dataset_id==run.dataset_id)).all()
+    selected=json.loads(run.document_ids_json or "[]") or None
+    aggregate={mode:{"n":0,"det":{},"ragas":{},"latencies":[]} for mode in ("vector","graph","hybrid")}
     try:
         for case in cases:
-            if run.status == "cancelled": return
-            for mode in ("vector", "graph", "hybrid"):
-                started = time.perf_counter()
-                if mode == "graph":
-                    claims = graph_search(run.workspace_id, query_entities(case.question), limit=run.top_k, document_ids=selected_document_ids)
-                    retrieved = [{"chunk_id": c.get("chunk_id"), "document_id": c.get("document_id"),
-                                  "text": f"{c.get('subject')} {c.get('predicate')} {c.get('object')}",
-                                  "page_number": 1, "filename": "Graph evidence"} for c in claims]
+            db.refresh(run)
+            if run.status=="cancelled": return
+            expected=json.loads(case.reference_chunk_ids_json or "[]")
+            for mode in ("vector","graph","hybrid"):
+                started=time.perf_counter()
+                claims=[]
+                if mode=="graph":
+                    claims=graph_search(run.workspace_id,query_entities(case.question),limit=run.top_k,document_ids=selected)
+                    retrieved=[{"chunk_id":x.get("chunk_id"),"document_id":x.get("document_id"),
+                        "text":f'{x.get("subject")} {x.get("predicate")} {x.get("object")}',
+                        "page_number":1,"filename":"Graph evidence"} for x in claims]
+                    answer=generate_answer(case.question,[],claims)
                 else:
-                    retrieved = retrieve(db, run.workspace_id, case.question, run.top_k, mode=mode,
-                                        document_ids=selected_document_ids)
-                elapsed = (time.perf_counter() - started) * 1000
-                expected = json.loads(case.reference_chunk_ids_json or "[]")
-                metrics = _rank_metrics(retrieved, expected, run.top_k)
-                row = EvaluationResult(run_id=run.id, case_id=case.id, retrieval_mode=mode,
+                    retrieved=retrieve(db,run.workspace_id,case.question,run.top_k,mode=mode,document_ids=selected)
+                    answer=generate_answer(case.question,retrieved,[])
+                latency=(time.perf_counter()-started)*1000
+                deterministic=_rank_metrics(retrieved,expected,run.top_k)
+                contexts=[x.get("text","") for x in retrieved]
+                ragas_scores={}
+                if settings.groq_api_key:
+                    try:
+                        from app.services.ragas_runner import score_ragas
+                        ragas_scores=score_ragas(case.question,answer,contexts,case.reference_answer or "")
+                    except Exception as exc:
+                        ragas_scores={"runner":{"score":None,"status":"error","reason":str(exc)[:500]}}
+                else:
+                    ragas_scores={"runner":{"score":None,"status":"skipped","reason":"GROQ_API_KEY is not configured"}}
+                metrics={**deterministic,"ragas":ragas_scores,"answerable":case.answerable}
+                db.add(EvaluationResult(run_id=run.id,case_id=case.id,retrieval_mode=mode,
                     retrieved_chunk_ids_json=json.dumps([str(x.get("chunk_id")) for x in retrieved]),
-                    evidence_json=json.dumps(retrieved, default=str), metrics_json=json.dumps(metrics),
-                    latency_ms=elapsed)
-                db.add(row); bucket = scores[mode]; bucket["n"] += 1; bucket["latency_ms"].append(elapsed)
-                for key, target in (("precision_at_k","precision"),("recall_at_k","recall"),("mrr_at_k","mrr"),("ndcg_at_k","ndcg")):
-                    if metrics[key] is not None: bucket[target].append(metrics[key])
+                    evidence_json=json.dumps(retrieved,default=str),metrics_json=json.dumps(metrics),
+                    latency_ms=latency))
+                bucket=aggregate[mode];bucket["n"]+=1;bucket["latencies"].append(latency)
+                for name,value in deterministic.items():
+                    if value is not None:bucket["det"].setdefault(name,[]).append(value)
+                for name,result in ragas_scores.items():
+                    if result.get("score") is not None:bucket["ragas"].setdefault(name,[]).append(result["score"])
             db.commit()
-        summary = {}
-        for mode, b in scores.items():
-            summary[mode] = {"sample_count": b["n"], "precision_at_k": _mean(b["precision"]),
-                "recall_at_k": _mean(b["recall"]), "mrr_at_k": _mean(b["mrr"]),
-                "ndcg_at_k": _mean(b["ndcg"]), "mean_latency_ms": _mean(b["latency_ms"]),
-                "ragas_judged_metrics": "not_configured"}
-        run.summary_json = json.dumps(summary); run.status = "completed"
+        summary={}
+        for mode,b in aggregate.items():
+            summary[mode]={"sample_count":b["n"],"deterministic_metrics":{k:_mean(v) for k,v in b["det"].items()},
+                "ragas_metrics":{k:{"mean":_mean(v),"scored_count":len(v)} for k,v in b["ragas"].items()},
+                "mean_latency_ms":_mean(b["latencies"])}
+        run.summary_json=json.dumps(summary);run.status="completed"
     except Exception as exc:
-        run.status = "failed"; run.error = str(exc)[:2000]
+        run.status="failed";run.error=str(exc)[:2000]
     finally:
-        run.finished_at = datetime.now(timezone.utc); db.commit()
+        run.finished_at=datetime.now(timezone.utc);db.commit()
 
 def _mean(values):
-    return sum(values) / len(values) if values else None
+    return sum(values)/len(values) if values else None
