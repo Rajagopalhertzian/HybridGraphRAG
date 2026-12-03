@@ -390,3 +390,30 @@ def dataset_version_detail(dataset_id:str,version:int,db:Session=Depends(get_db)
     snapshot=db.scalar(select(GoldenDatasetVersion).where(GoldenDatasetVersion.dataset_id==d.id,GoldenDatasetVersion.version==version))
     if not snapshot: raise HTTPException(404,"Dataset version not found")
     return {"dataset_id":d.id,"version":version,"cases":json.loads(snapshot.snapshot_json)}
+
+@router.get("/workspaces/{workspace_id}/evaluations/compare")
+def compare_evaluations(workspace_id:str,run_a:str,run_b:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user)
+    a=db.get(EvaluationRun,run_a);b=db.get(EvaluationRun,run_b)
+    if not a or not b or a.workspace_id!=workspace_id or b.workspace_id!=workspace_id:
+        raise HTTPException(404,"Evaluation run not found in this workspace")
+    sa=json.loads(a.summary_json or "{}");sb=json.loads(b.summary_json or "{}")
+    comparison={}
+    for mode in ("vector","graph","hybrid"):
+        comparison[mode]={}
+        for section in ("deterministic_metrics","ragas_metrics"):
+            comparison[mode][section]={}
+            ma=sa.get(mode,{}).get(section,{});mb=sb.get(mode,{}).get(section,{})
+            keys=set(ma)|set(mb)
+            for key in keys:
+                va=ma.get(key);vb=mb.get(key)
+                if section=="deterministic_metrics":
+                    va=va.get("mean") if isinstance(va,dict) else va
+                    vb=vb.get("mean") if isinstance(vb,dict) else vb
+                else:
+                    va=va.get("mean") if isinstance(va,dict) else va
+                    vb=vb.get("mean") if isinstance(vb,dict) else vb
+                comparison[mode][section][key]={"run_a":va,"run_b":vb,
+                    "delta_b_minus_a":(vb-va) if isinstance(va,(int,float)) and isinstance(vb,(int,float)) else None}
+    return {"run_a":{"id":a.id,"dataset_version":a.dataset_version,"status":a.status},
+        "run_b":{"id":b.id,"dataset_version":b.dataset_version,"status":b.status},"comparison":comparison}
