@@ -113,6 +113,8 @@ class EvaluationRun(Base):
     created_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
     status: Mapped[str] = mapped_column(String(20), default="queued")
     top_k: Mapped[int] = mapped_column(Integer, default=6)
+    dataset_version: Mapped[int] = mapped_column(Integer, default=1)
+    build_version: Mapped[str] = mapped_column(String(80), default="local")
     document_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     model_name: Mapped[str] = mapped_column(String(120), default="")
     prompt_version: Mapped[str] = mapped_column(String(40), default="evidence-v1")
