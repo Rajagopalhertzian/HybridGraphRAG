@@ -254,3 +254,31 @@ def cancel_evaluation(run_id:str,db:Session=Depends(get_db),user:User=Depends(ge
         except Exception: pass
         run.status="cancelled"; db.commit()
     return {"id":run.id,"status":run.status}
+
+@router.get("/evaluations/{run_id}/export")
+def export_evaluation(run_id:str,format:str="json",db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    run=db.get(EvaluationRun,run_id)
+    if not run: raise HTTPException(404,"Evaluation not found")
+    workspace_or_404(db,run.workspace_id,user)
+    results=db.scalars(select(EvaluationResult).where(EvaluationResult.run_id==run.id)).all()
+    payload={"run":{"id":run.id,"status":run.status,"dataset_id":run.dataset_id,"dataset_version":run.dataset_version,
+        "model":run.model_name,"prompt_version":run.prompt_version,"build_version":run.build_version,
+        "retriever_config":json.loads(run.retriever_config_json),"summary":json.loads(run.summary_json)},
+        "results":[{"case_id":r.case_id,"mode":r.retrieval_mode,"retrieved_chunk_ids":json.loads(r.retrieved_chunk_ids_json),
+        "metrics":json.loads(r.metrics_json),"evidence":json.loads(r.evidence_json),"latency_ms":r.latency_ms} for r in results]}
+    if format=="json":
+        return Response(json.dumps(payload,indent=2),media_type="application/json",
+            headers={"Content-Disposition":f'attachment; filename="evaluation-{run.id}.json"'})
+    if format!="csv": raise HTTPException(400,"format must be json or csv")
+    rows=[{"case_id":r.case_id,"mode":r.retrieval_mode,"latency_ms":r.latency_ms,
+        **json.loads(r.metrics_json)} for r in results]
+    flattened=[]
+    for row in rows:
+        base={k:v for k,v in row.items() if k not in {"ragas","graph_specific"}}
+        for group in ("ragas","graph_specific"):
+            for metric,value in row.get(group,{}).items(): base[group+"_"+metric]=value
+        flattened.append(base)
+    fields=list(dict.fromkeys(key for row in flattened for key in row))
+    output=io.StringIO();writer=csv.DictWriter(output,fieldnames=fields);writer.writeheader();writer.writerows(flattened)
+    return Response(output.getvalue(),media_type="text/csv",
+        headers={"Content-Disposition":f'attachment; filename="evaluation-{run.id}.csv"'})
