@@ -19,7 +19,7 @@ This is a runnable engineering foundation, not yet a production-complete HybridG
 1. Copy `.env.example` to `.env`.
 2. Set `GROQ_API_KEY`.
 3. Run `docker compose up --build`.
-4. Open `http://localhost:5173` and `http://localhost:8000/docs`.
+4. Open `http://localhost:5173` and `http://localhost:8001/docs`.
 
 Register, create a workspace, upload a PDF, wait for `indexed`, then ask a question.
 
