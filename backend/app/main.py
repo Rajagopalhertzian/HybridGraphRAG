@@ -4,10 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import Base, engine, SessionLocal
-from app.models.entities import Document
+from app.models.entities import Document, EvaluationRun
 from sqlalchemy import select
 from rq.job import Job
-from app.services.jobs import job_queue, enqueue_ingestion
+from app.services.jobs import job_queue, enqueue_ingestion, enqueue_evaluation
 from app.core.observability import observability_middleware, rate_limit_middleware, metrics_response
 from app.models import entities
 from app.api.routes import router
@@ -36,6 +36,18 @@ async def lifespan(app: FastAPI):
             job=enqueue_ingestion(doc.id,retry=True);doc.ingestion_job_id=job.id;db.commit()
     except Exception as exc:
         app.state.ingestion_recovery_error=str(exc)[:300]
+    try:
+        runs=db.scalars(select(EvaluationRun).where(EvaluationRun.status.in_(["queued","running"]))).all()
+        for run in runs:
+            try:
+                job=Job.fetch(f"evaluation:{run.id}",connection=job_queue("evaluation").connection)
+                state=job.get_status(refresh=True).value
+                if state in {"queued","started","deferred","scheduled"}: continue
+            except Exception: state="missing"
+            run.status="queued";run.error="Recovered after worker interruption"
+            enqueue_evaluation(run.id);db.commit()
+    except Exception as exc:
+        app.state.evaluation_recovery_error=str(exc)[:300]
     finally: db.close()
     yield
 
