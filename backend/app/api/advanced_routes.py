@@ -294,7 +294,7 @@ def evaluation_detail(run_id:str,db:Session=Depends(get_db),user:User=Depends(ge
     return {"id":run.id,"status":run.status,"progress":run.progress,"current_case":run.current_case,"total_cases":run.total_cases,"summary":json.loads(run.summary_json),"error":run.error,"dataset_version":run.dataset_version,"model":run.model_name,"prompt_version":run.prompt_version,
         "retriever_config":json.loads(run.retriever_config_json),"build_version":run.build_version,
         "created_at":run.created_at,"started_at":run.started_at,"finished_at":run.finished_at,
-        "results":[{"case_id":r.case_id,"question":r.question,"mode":r.retrieval_mode,"retrieved_chunk_ids":json.loads(r.retrieved_chunk_ids_json),
+        "results":[{"case_id":r.case_id,"question":r.question,"reference_answer":r.reference_answer,"actual_answer":r.answer,"mode":r.retrieval_mode,"retrieved_chunk_ids":json.loads(r.retrieved_chunk_ids_json),
         "evidence":json.loads(r.evidence_json),"metrics":json.loads(r.metrics_json),"latency_ms":r.latency_ms} for r in results]}
 
 @router.post("/evaluations/{run_id}/cancel")
@@ -325,7 +325,7 @@ def export_evaluation(run_id:str,format:str="json",db:Session=Depends(get_db),us
         return Response(json.dumps(payload,indent=2),media_type="application/json",
             headers={"Content-Disposition":f'attachment; filename="evaluation-{run.id}.json"'})
     if format!="csv": raise HTTPException(400,"format must be json or csv")
-    rows=[{"case_id":r.case_id,"question":r.question,"mode":r.retrieval_mode,"latency_ms":r.latency_ms,
+    rows=[{"case_id":r.case_id,"question":r.question,"reference_answer":r.reference_answer,"actual_answer":r.answer,"mode":r.retrieval_mode,"latency_ms":r.latency_ms,
         **json.loads(r.metrics_json)} for r in results]
     flattened=[]
     for row in rows:
