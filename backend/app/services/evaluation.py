@@ -22,7 +22,7 @@ def _rank_metrics(retrieved, expected, k):
 def run_evaluation(db,run):
     run.status="running";run.started_at=datetime.now(timezone.utc);db.commit()
     cases=db.scalars(select(GoldenCase).where(GoldenCase.dataset_id==run.dataset_id)).all()
-    selected=json.loads(run.document_ids_json or "[]") or None
+    selected=json.loads(run.document_ids_json or "[]")
     aggregate={mode:{"n":0,"det":{},"ragas":{},"latencies":[]} for mode in ("vector","graph","hybrid")}
     try:
         for case in cases:
