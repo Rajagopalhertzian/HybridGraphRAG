@@ -3,6 +3,7 @@ import math, time, json
 from datetime import datetime, timezone
 from sqlalchemy import select
 from app.models.entities import GoldenCase, EvaluationResult, EvaluationRun
+from app.core.config import settings
 from app.services.retrieval import retrieve, query_entities
 from app.services.generation import generate_answer
 from app.services.graph_store import graph_search
