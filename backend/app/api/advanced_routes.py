@@ -17,6 +17,15 @@ from app.services.retrieval import query_entities
 
 router=APIRouter()
 
+def validate_reference_chunks(db,d,user,chunk_ids):
+    if not chunk_ids:return
+    chunks=db.scalars(select(Chunk).where(Chunk.id.in_(set(chunk_ids)))).all()
+    if len(chunks)!=len(set(chunk_ids)):raise HTTPException(422,"Reference evidence includes an unknown chunk")
+    for chunk in chunks:
+        doc=db.get(Document,chunk.document_id)
+        if not doc or doc.workspace_id!=d.workspace_id or doc.status!="indexed":raise HTTPException(422,"Reference chunk must belong to an indexed document in this dataset workspace")
+        require_document_access(db,doc,user,"read")
+
 def snapshot_dataset(db,d,user):
     cases=db.scalars(select(GoldenCase).where(GoldenCase.dataset_id==d.id).order_by(GoldenCase.created_at)).all()
     snapshot=[{"id":x.id,"question":x.question,"reference_answer":x.reference_answer,
@@ -194,6 +203,7 @@ def get_dataset(dataset_id:str,db:Session=Depends(get_db),user:User=Depends(get_
 @router.post("/datasets/{dataset_id}/cases")
 def add_case(dataset_id:str,payload:GoldenCaseCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     d=owned_dataset(db,dataset_id,user)
+    validate_reference_chunks(db,d,user,payload.reference_chunk_ids)
     case=GoldenCase(dataset_id=d.id,question=payload.question,reference_answer=payload.reference_answer,
         reference_chunk_ids_json=json.dumps(payload.reference_chunk_ids),required_entities_json=json.dumps(payload.required_entities),
         required_relations_json=json.dumps(payload.required_relations),answerable=payload.answerable,
@@ -222,8 +232,9 @@ async def import_cases(dataset_id:str,file:UploadFile=File(...),db:Session=Depen
         def arr(key):
             val=row.get(key,[])
             return json.loads(val) if isinstance(val,str) and val.startswith("[") else (val if isinstance(val,list) else [])
+        reference_ids=arr("reference_chunk_ids");validate_reference_chunks(db,d,user,reference_ids)
         db.add(GoldenCase(dataset_id=d.id,question=q,reference_answer=str(row.get("reference_answer","")),
-            reference_chunk_ids_json=json.dumps(arr("reference_chunk_ids")),required_entities_json=json.dumps(arr("required_entities")),
+            reference_chunk_ids_json=json.dumps(reference_ids),required_entities_json=json.dumps(arr("required_entities")),
             required_relations_json=json.dumps(arr("required_relations")),answerable=str(row.get("answerable","true")).lower()!="false",
             category=str(row.get("category","direct")),difficulty=str(row.get("difficulty","medium"))))
         added+=1
