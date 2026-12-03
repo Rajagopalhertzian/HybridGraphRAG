@@ -213,13 +213,14 @@ def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depend
     workspace_or_404(db,workspace_id,user); d=owned_dataset(db,payload.dataset_id,user)
     if d.workspace_id!=workspace_id: raise HTTPException(400,"Dataset belongs to another workspace")
     run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
-        document_ids_json=json.dumps(payload.document_ids),model_name=settings.groq_model)
+        document_ids_json=json.dumps(payload.document_ids),model_name=settings.groq_model,
+        dataset_version=d.version,build_version=settings.code_version)
     db.add(run); db.commit()
     try: enqueue_evaluation(run.id)
     except Exception as exc:
         run.status="failed"; run.error=f"Queue unavailable: {exc}"[:2000]; db.commit()
         raise HTTPException(503,"Evaluation queue unavailable")
-    return {"id":run.id,"status":"queued","dataset_version":d.version}
+    return {"id":run.id,"status":"queued","dataset_version":d.version,"model":run.model_name,"build_version":run.build_version,"prompt_version":run.prompt_version}
 
 @router.get("/workspaces/{workspace_id}/evaluations")
 def list_evaluations(workspace_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -233,7 +234,9 @@ def evaluation_detail(run_id:str,db:Session=Depends(get_db),user:User=Depends(ge
     if not run: raise HTTPException(404,"Evaluation not found")
     workspace_or_404(db,run.workspace_id,user)
     results=db.scalars(select(EvaluationResult).where(EvaluationResult.run_id==run.id)).all()
-    return {"id":run.id,"status":run.status,"summary":json.loads(run.summary_json),"error":run.error,
+    return {"id":run.id,"status":run.status,"summary":json.loads(run.summary_json),"error":run.error,"dataset_version":run.dataset_version,"model":run.model_name,"prompt_version":run.prompt_version,
+        "retriever_config":json.loads(run.retriever_config_json),"build_version":run.build_version,
+        "created_at":run.created_at,"started_at":run.started_at,"finished_at":run.finished_at,
         "results":[{"case_id":r.case_id,"mode":r.retrieval_mode,"retrieved_chunk_ids":json.loads(r.retrieved_chunk_ids_json),
         "evidence":json.loads(r.evidence_json),"metrics":json.loads(r.metrics_json),"latency_ms":r.latency_ms} for r in results]}
 
