@@ -24,6 +24,8 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=3, max_length=8000)
     top_k: int = Field(default=6, ge=1, le=20)
     conversation_id: str | None = None
+    retrieval_mode: Literal["vector", "graph", "hybrid"] = "hybrid"
+    document_ids: list[str] | None = None
 
 class Citation(BaseModel):
     document_id: str
@@ -37,3 +39,32 @@ class ChatResponse(BaseModel):
     strategy: list[str]
     citations: list[Citation]
     evidence_quality: Literal["supported", "partially_supported", "insufficient_evidence"]
+    conversation_id: str | None = None
+
+class DatasetCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=180)
+    description: str = Field(default="", max_length=4000)
+
+class GoldenCaseCreate(BaseModel):
+    question: str = Field(min_length=3, max_length=8000)
+    reference_answer: str = Field(default="", max_length=12000)
+    reference_chunk_ids: list[str] = Field(default_factory=list)
+    required_entities: list[str] = Field(default_factory=list)
+    required_relations: list[str] = Field(default_factory=list)
+    answerable: bool = True
+    category: str = "direct"
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+
+class EvaluationCreate(BaseModel):
+    dataset_id: str
+    top_k: int = Field(default=6, ge=1, le=20)
+    document_ids: list[str] = Field(default_factory=list)
+
+class FeedbackCreate(BaseModel):
+    workspace_id: str
+    message_id: str | None = None
+    rating: Literal["helpful", "not_helpful"]
+    reason: str = Field(default="", max_length=2000)
+
+class ConversationUpdate(BaseModel):
+    title: str = Field(min_length=1, max_length=255)
