@@ -185,7 +185,7 @@ def add_case(dataset_id:str,payload:GoldenCaseCreate,db:Session=Depends(get_db),
         reference_chunk_ids_json=json.dumps(payload.reference_chunk_ids),required_entities_json=json.dumps(payload.required_entities),
         required_relations_json=json.dumps(payload.required_relations),answerable=payload.answerable,
         category=payload.category,difficulty=payload.difficulty)
-    db.add(case); d.version+=1; audit(db,user,d.workspace_id,"dataset.case_added","golden_case",case.id,{"dataset_id":d.id});db.commit()
+    db.add(case); db.flush(); d.version+=1; audit(db,user,d.workspace_id,"dataset.case_added","golden_case",case.id,{"dataset_id":d.id});db.commit()
     return {"id":case.id,"dataset_version":d.version}
 
 @router.delete("/datasets/{dataset_id}/cases/{case_id}")
