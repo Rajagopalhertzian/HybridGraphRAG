@@ -72,3 +72,7 @@ class FeedbackCreate(BaseModel):
 
 class ConversationUpdate(BaseModel):
     title: str = Field(min_length=1, max_length=255)
+
+class DocumentPermissionCreate(BaseModel):
+    user_id: str
+    permission: Literal["read", "write", "admin"] = "read"
