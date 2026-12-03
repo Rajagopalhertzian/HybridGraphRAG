@@ -8,6 +8,7 @@ from app.models.entities import Document
 from sqlalchemy import select
 from rq.job import Job
 from app.services.jobs import job_queue, enqueue_ingestion
+from app.core.observability import observability_middleware, rate_limit_middleware, metrics_response
 from app.models import entities
 from app.api.routes import router
 from app.api.advanced_routes import router as advanced_router
@@ -39,10 +40,15 @@ async def lifespan(app: FastAPI):
     yield
 
 app=FastAPI(title=settings.app_name,version="0.2.0",lifespan=lifespan)
-app.add_middleware(CORSMiddleware,allow_origins=["http://localhost:5173"],allow_credentials=True,
+app.middleware("http")(observability_middleware)
+app.middleware("http")(rate_limit_middleware)
+app.add_middleware(CORSMiddleware,allow_origins=[x.strip() for x in settings.cors_origins.split(",") if x.strip()],allow_credentials=True,
     allow_methods=["*"],allow_headers=["*"])
 app.include_router(router,prefix="/api/v1")
 app.include_router(advanced_router,prefix="/api/v1")
+
+@app.get("/metrics",include_in_schema=False)
+def metrics(): return metrics_response()
 
 @app.get("/health/live")
 def live():
