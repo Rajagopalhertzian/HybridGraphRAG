@@ -132,7 +132,7 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     claims = []
     if payload.retrieval_mode in {"graph", "hybrid"}:
         try:
-            claims = graph_search(workspace_id, query_entities(payload.question), document_ids=allowed_ids)
+            claims = graph_search(workspace_id, query_entities(payload.question), document_ids=allowed_ids, depth=payload.graph_depth)
         except Exception:
             claims = []
     if payload.retrieval_mode == "graph":
