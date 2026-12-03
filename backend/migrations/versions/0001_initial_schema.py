@@ -17,6 +17,7 @@ def upgrade():
     if "documents" in inspector.get_table_names():
         existing={c["name"] for c in inspector.get_columns("documents")}
         additions=[
+          ("access_mode",sa.String(20), "'workspace'"),
           ("ingestion_job_id",sa.String(100), "NULL"),
           ("progress",sa.Integer(), "0"),
           ("stage",sa.String(40), "'queued'"),
