@@ -102,7 +102,7 @@ def list_documents(workspace_id: str, db: Session = Depends(get_db), user: User 
         try: require_document_access(db,doc,user,"read"); visible.append(doc)
         except HTTPException: continue
     docs=visible
-    return [{"id": d.id, "filename": d.filename, "status": d.status, "stage": d.stage, "progress": d.progress, "file_size": d.file_size, "page_count": d.page_count, "chunk_count": d.chunk_count, "entity_count": d.entity_count, "relation_count": d.relation_count, "duration_ms": d.duration_ms, "created_at": d.created_at, "updated_at": d.updated_at, "error": d.error} for d in docs]
+    return [{"id": d.id, "filename": d.filename, "access_mode": d.access_mode, "status": d.status, "stage": d.stage, "progress": d.progress, "file_size": d.file_size, "page_count": d.page_count, "chunk_count": d.chunk_count, "entity_count": d.entity_count, "relation_count": d.relation_count, "duration_ms": d.duration_ms, "created_at": d.created_at, "updated_at": d.updated_at, "error": d.error} for d in docs]
 
 @router.get("/documents/{document_id}")
 def get_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
@@ -110,7 +110,7 @@ def get_document(document_id: str, db: Session = Depends(get_db), user: User = D
     if not doc:
         raise HTTPException(404, "Document not found")
     require_document_access(db,doc,user,"read")
-    return {"id": doc.id, "filename": doc.filename, "status": doc.status, "stage": doc.stage, "progress": doc.progress, "file_size": doc.file_size, "page_count": doc.page_count, "chunk_count": doc.chunk_count, "entity_count": doc.entity_count, "relation_count": doc.relation_count, "duration_ms": doc.duration_ms, "error": doc.error}
+    return {"id": doc.id, "filename": doc.filename, "access_mode": doc.access_mode, "status": doc.status, "stage": doc.stage, "progress": doc.progress, "file_size": doc.file_size, "page_count": doc.page_count, "chunk_count": doc.chunk_count, "entity_count": doc.entity_count, "relation_count": doc.relation_count, "duration_ms": doc.duration_ms, "error": doc.error}
 
 @router.delete("/documents/{document_id}")
 def remove_document(document_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
