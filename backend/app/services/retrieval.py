@@ -9,7 +9,7 @@ def tokens(text: str):
     return re.findall(r"[a-zA-Z0-9_]+", text.lower())
 
 def retrieve(db: Session, workspace_id: str, question: str, top_k: int = 6,
-             mode: str = "hybrid", document_ids: list[str] | None = None):
+             mode: str = "hybrid", document_ids: list[str] | None = None, include_trace: bool = False):
     if mode not in {"vector", "hybrid"}:
         raise ValueError("retrieve mode must be vector or hybrid")
     dense = vector_store.search(workspace_id, question, limit=max(top_k * 3, 12),
@@ -45,6 +45,10 @@ def retrieve(db: Session, workspace_id: str, question: str, top_k: int = 6,
         if doc and doc.workspace_id == workspace_id and doc.status == "indexed" and (not document_ids or doc.id in document_ids):
             item.update({"filename": doc.filename, "score": fused[cid]})
             output.append(item)
+    if include_trace:
+        return output, {"vector_candidates":[str((p.payload or {}).get("chunk_id",p.id)) for p in dense],
+            "lexical_candidates":[str(chunk.id) for chunk,_ in lexical],
+            "rrf_results":[{"chunk_id":item["chunk_id"],"rrf_score":item.get("score")} for item in output]}
     return output
 
 def query_entities(question: str):
