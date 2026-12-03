@@ -18,7 +18,6 @@ def process_document(db, document_id: str):
     started = time.perf_counter()
     try:
         doc.status = "processing"; doc.stage = "parsing"; doc.progress = 2; doc.error = None
-        doc.updated_at = None
         db.commit()
         pages = parse_pdf(doc.file_path)
         doc.page_count = len(pages)
