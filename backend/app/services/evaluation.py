@@ -2,7 +2,7 @@
 import math, time, json
 from datetime import datetime, timezone
 from sqlalchemy import select
-from app.models.entities import GoldenCase, EvaluationResult, EvaluationRun
+from app.models.entities import EvaluationResult, EvaluationRun, Chunk, Document
 from app.core.config import settings
 from app.services.retrieval import retrieve, query_entities
 from app.services.generation import generate_answer
@@ -35,6 +35,11 @@ def run_evaluation(db,run):
                 claims=[]
                 if mode=="graph":
                     claims=graph_search(run.workspace_id,query_entities(question),limit=run.top_k,document_ids=selected)
+                    live_claims=[]
+                    for claim in claims:
+                        chunk=db.get(Chunk,claim.get("chunk_id"));doc=db.get(Document,claim.get("document_id"))
+                        if chunk and doc and chunk.document_id==doc.id and doc.workspace_id==run.workspace_id and doc.status=="indexed": live_claims.append(claim)
+                    claims=live_claims
                     retrieved=[{"chunk_id":x.get("chunk_id"),"document_id":x.get("document_id"),
                         "text":f'{x.get("subject")} {x.get("predicate")} {x.get("object")}',
                         "page_number":1,"filename":"Graph evidence"} for x in claims]
