@@ -57,7 +57,7 @@ def process_document(db, document_id: str):
             if i % max(1, len(created)//10) == 0:
                 _progress(db, doc, "graph_extraction", 65 + int(30 * (i+1)/len(created)))
         doc.status = "indexed"; doc.stage = "indexed"; doc.progress = 100
-        doc.chunk_count = len(created); doc.relation_count = claim_count
+        doc.chunk_count = len(created); doc.token_count=sum(max(1,len(item["text"])//4) for item in created); doc.relation_count = claim_count
         doc.entity_count = len(extracted_entities)
         doc.duration_ms = int((time.perf_counter()-started)*1000)
         doc.error = None; db.commit()
