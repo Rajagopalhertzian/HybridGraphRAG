@@ -401,6 +401,8 @@ def compare_evaluations(workspace_id:str,run_a:str,run_b:str,db:Session=Depends(
     comparison={}
     for mode in ("vector","graph","hybrid"):
         comparison[mode]={}
+        latency_a=sa.get(mode,{}).get("mean_latency_ms");latency_b=sb.get(mode,{}).get("mean_latency_ms")
+        comparison[mode]["latency_ms"]={"run_a":latency_a,"run_b":latency_b,"delta_b_minus_a":latency_b-latency_a if isinstance(latency_a,(int,float)) and isinstance(latency_b,(int,float)) else None}
         for section in ("deterministic_metrics","ragas_metrics"):
             comparison[mode][section]={}
             ma=sa.get(mode,{}).get(section,{});mb=sb.get(mode,{}).get(section,{})
