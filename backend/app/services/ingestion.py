@@ -45,15 +45,21 @@ def process_document(db, document_id: str):
         upsert_chunks(doc.workspace_id, doc.id, created)
         _progress(db, doc, "graph_extraction", 65)
         claim_count = 0
+        extracted_entities = set()
         for i, item in enumerate(created):
             claims = extract_claims(item["text"])
-            claim_count += len(claims)
-            store_claims(doc.workspace_id, doc.id, item["id"], claims)
+            for claim in claims:
+                subject = str(claim.get("subject", "")).strip()
+                obj = str(claim.get("object", "")).strip()
+                if subject: extracted_entities.add(subject)
+                if obj: extracted_entities.add(obj)
+            _, stored_relations = store_claims(doc.workspace_id, doc.id, item["id"], claims)
+            claim_count += stored_relations
             if i % max(1, len(created)//10) == 0:
                 _progress(db, doc, "graph_extraction", 65 + int(30 * (i+1)/len(created)))
         doc.status = "indexed"; doc.stage = "indexed"; doc.progress = 100
         doc.chunk_count = len(created); doc.relation_count = claim_count
-        doc.entity_count = min(claim_count * 2, claim_count * 2)
+        doc.entity_count = len(extracted_entities)
         doc.duration_ms = int((time.perf_counter()-started)*1000)
         doc.error = None; db.commit()
     except Exception as exc:
