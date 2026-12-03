@@ -271,7 +271,7 @@ def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depend
 def list_evaluations(workspace_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     workspace_or_404(db,workspace_id,user)
     runs=db.scalars(select(EvaluationRun).where(EvaluationRun.workspace_id==workspace_id).order_by(EvaluationRun.created_at.desc())).all()
-    return [{"id":r.id,"dataset_id":r.dataset_id,"status":r.status,"summary":json.loads(r.summary_json),"error":r.error,"created_at":r.created_at} for r in runs]
+    return [{"id":r.id,"dataset_id":r.dataset_id,"status":r.status,"progress":r.progress,"current_case":r.current_case,"total_cases":r.total_cases,"dataset_version":r.dataset_version,"summary":json.loads(r.summary_json),"error":r.error,"created_at":r.created_at} for r in runs]
 
 @router.get("/evaluations/{run_id}")
 def evaluation_detail(run_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -279,7 +279,7 @@ def evaluation_detail(run_id:str,db:Session=Depends(get_db),user:User=Depends(ge
     if not run: raise HTTPException(404,"Evaluation not found")
     workspace_or_404(db,run.workspace_id,user)
     results=db.scalars(select(EvaluationResult).where(EvaluationResult.run_id==run.id)).all()
-    return {"id":run.id,"status":run.status,"summary":json.loads(run.summary_json),"error":run.error,"dataset_version":run.dataset_version,"model":run.model_name,"prompt_version":run.prompt_version,
+    return {"id":run.id,"status":run.status,"progress":run.progress,"current_case":run.current_case,"total_cases":run.total_cases,"summary":json.loads(run.summary_json),"error":run.error,"dataset_version":run.dataset_version,"model":run.model_name,"prompt_version":run.prompt_version,
         "retriever_config":json.loads(run.retriever_config_json),"build_version":run.build_version,
         "created_at":run.created_at,"started_at":run.started_at,"finished_at":run.finished_at,
         "results":[{"case_id":r.case_id,"question":r.question,"mode":r.retrieval_mode,"retrieved_chunk_ids":json.loads(r.retrieved_chunk_ids_json),
