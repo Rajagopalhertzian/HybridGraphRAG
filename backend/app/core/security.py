@@ -6,7 +6,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.entities import User
+from app.models.entities import User, Workspace, WorkspaceMember, DocumentPermission
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -33,3 +33,19 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     if not user:
         raise HTTPException(401, "Invalid authentication credentials")
     return user
+
+def require_document_access(db: Session, document, user: User, permission: str = "read"):
+    member=db.scalar(select(WorkspaceMember).where(WorkspaceMember.workspace_id==document.workspace_id,
+        WorkspaceMember.user_id==user.id))
+    if not member:
+        raise HTTPException(404,"Document not found")
+    workspace=db.get(Workspace,document.workspace_id)
+    if document.access_mode!="restricted" or document.uploaded_by==user.id or (workspace and workspace.owner_id==user.id):
+        return document
+    grant=db.scalar(select(DocumentPermission).where(DocumentPermission.document_id==document.id,
+        DocumentPermission.user_id==user.id))
+    allowed=bool(grant and (grant.permission=="admin" or (permission=="read" and grant.permission in {"read","write"} )
+        or (permission=="write" and grant.permission=="write")))
+    if not allowed:
+        raise HTTPException(404,"Document not found")
+    return document
