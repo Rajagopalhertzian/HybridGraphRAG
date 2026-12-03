@@ -71,7 +71,7 @@ def document_chunks(document_id:str, db:Session=Depends(get_db), user:User=Depen
     return [{"id":c.id,"page_number":c.page_number,"text":c.text} for c in chunks]
 
 @router.get("/workspaces/{workspace_id}/graph")
-def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None,
+def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None, depth:int=2,
                     db:Session=Depends(get_db), user:User=Depends(get_current_user)):
     workspace_or_404(db,workspace_id,user)
     if document_id:
@@ -81,7 +81,7 @@ def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None
     names=query_entities(q) if q else []
     indexed=db.scalars(select(Document.id).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
     scope=[document_id] if document_id else indexed
-    claims=graph_search(workspace_id,names,limit=300,document_ids=scope)
+    claims=graph_search(workspace_id,names,limit=300,document_ids=scope,depth=depth)
     if not claims:
         return {"nodes":[],"edges":[],"message":"No graph claims match this workspace or document yet."}
     nodes={}
