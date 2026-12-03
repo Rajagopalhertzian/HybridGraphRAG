@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import get_current_user, require_document_access, hash_password, verify_password, create_access_token
-from app.models.entities import User, Workspace, WorkspaceMember, Document, Chunk, Conversation, Message
+from app.models.entities import User, Workspace, WorkspaceMember, Document, Chunk, Conversation, Message, AuditEvent
 from app.schemas import RegisterRequest, LoginRequest, TokenResponse, WorkspaceCreate, WorkspaceResponse, ChatRequest, ChatResponse, Citation
 from app.core.config import settings
 from app.services.jobs import enqueue_ingestion
@@ -15,6 +15,10 @@ from app.services.generation import generate_answer
 from app.services.vector_store import delete_document as delete_vectors
 
 router = APIRouter()
+
+def audit(db,user,workspace_id,action,resource_type,resource_id,metadata=None):
+    db.add(AuditEvent(workspace_id=workspace_id,user_id=user.id,action=action,resource_type=resource_type,
+        resource_id=str(resource_id),metadata_json=__import__("json").dumps(metadata or {})))
 
 def require_workspace(db: Session, workspace_id: str, user: User):
     membership = db.scalar(select(WorkspaceMember).where(
@@ -86,6 +90,7 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...),
         doc.status = "failed"; doc.stage = "queue_unavailable"; doc.error = f"Unable to enqueue ingestion: {exc}"[:2000]
         db.commit()
         raise HTTPException(503, "Ingestion queue is unavailable; use Retry after Redis/worker recovery")
+    audit(db,user,workspace_id,"document.uploaded","document",doc_id,{"filename":filename,"file_size":len(content)});db.commit()
     return {"document_id": doc_id, "status": "queued", "duplicate": False}
 
 @router.get("/workspaces/{workspace_id}/documents")
@@ -118,6 +123,7 @@ def remove_document(document_id: str, db: Session = Depends(get_db), user: User 
     try: delete_document_claims(doc.id)
     except Exception: pass
     if os.path.exists(doc.file_path): os.remove(doc.file_path)
+    audit(db,user,doc.workspace_id,"document.deleted","document",doc.id,{"filename":doc.filename})
     db.delete(doc); db.commit()
     return {"deleted": True}
 
@@ -167,7 +173,9 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         db.add(conversation); db.flush()
     db.add(Message(conversation_id=conversation.id, role="user", content=payload.question))
     assistant_message=Message(conversation_id=conversation.id, role="assistant", content=answer)
-    db.add(assistant_message); db.commit(); db.refresh(assistant_message)
+    db.add(assistant_message); db.flush()
+    audit(db,user,workspace_id,"chat.answered","conversation",conversation.id,{"retrieval_mode":payload.retrieval_mode,"source_count":len(evidence)+len(graph_evidence)})
+    db.commit(); db.refresh(assistant_message)
     context_chars=sum(len(x.get("text","")) for x in evidence)+sum(len(str(x)) for x in graph_evidence)
     trace={"mode":payload.retrieval_mode,"workspace_id":workspace_id,"document_filter":allowed_ids,
         "vector_candidates":len(evidence) if payload.retrieval_mode!="graph" else 0,
