@@ -153,18 +153,21 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     if payload.retrieval_mode == "graph":
         evidence = []
     answer = generate_answer(payload.question, evidence, claims)
-    citations = [Citation(document_id=e["document_id"], filename=e["filename"], page_number=e["page_number"],
-        chunk_id=e["chunk_id"], quote=e["text"][:500]) for e in evidence]
+    citations = [Citation(citation_type="vector",citation_label=f"S{i}",document_id=e["document_id"],
+        filename=e["filename"],page_number=e["page_number"],chunk_id=e["chunk_id"],quote=e["text"][:500])
+        for i,e in enumerate(evidence,1)]
     graph_evidence = []
     for claim in claims:
-        doc = db.get(Document, claim.get("document_id"))
-        chunk = db.get(Chunk, claim.get("chunk_id"))
-        if doc and chunk and doc.status == "indexed" and doc.workspace_id == workspace_id:
+        doc=db.get(Document,claim.get("document_id"))
+        chunk=db.get(Chunk,claim.get("chunk_id"))
+        if doc and chunk and chunk.document_id==doc.id and doc.status=="indexed" and doc.workspace_id==workspace_id:
             graph_evidence.append({"subject":claim.get("subject"),"predicate":claim.get("predicate"),
                 "object":claim.get("object"),"document_id":doc.id,"filename":doc.filename,
-                "page_number":chunk.page_number,"chunk_id":chunk.id})
-            citations.append(Citation(document_id=doc.id,filename=doc.filename,page_number=chunk.page_number,
-                chunk_id=chunk.id,quote=f'{claim.get("subject")} —{claim.get("predicate")}→ {claim.get("object")}'))
+                "page_number":chunk.page_number,"chunk_id":chunk.id,"path_entities":claim.get("path_entities",[]),
+                "hop_count":claim.get("hop_count",1)})
+            citations.append(Citation(citation_type="graph",citation_label=f"G{len(graph_evidence)}",
+                document_id=doc.id,filename=doc.filename,page_number=chunk.page_number,chunk_id=chunk.id,
+                quote=f'{claim.get("subject")} —{claim.get("predicate")}→ {claim.get("object")}'))
     if payload.conversation_id:
         conversation = db.get(Conversation, payload.conversation_id)
         if not conversation or conversation.workspace_id != workspace_id or conversation.user_id != user.id:
