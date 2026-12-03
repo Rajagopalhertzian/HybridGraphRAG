@@ -365,3 +365,16 @@ def workspace_audit(workspace_id:str,limit:int=100,db:Session=Depends(get_db),us
     return [{"id":e.id,"user_id":e.user_id,"action":e.action,"resource_type":e.resource_type,"resource_id":e.resource_id,
         "metadata":json.loads(e.metadata_json),"created_at":e.created_at} for e in rows]
 
+
+@router.get("/datasets/{dataset_id}/versions")
+def list_dataset_versions(dataset_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    d=owned_dataset(db,dataset_id,user)
+    versions=db.scalars(select(GoldenDatasetVersion).where(GoldenDatasetVersion.dataset_id==d.id).order_by(GoldenDatasetVersion.version.desc())).all()
+    return [{"version":v.version,"case_count":len(json.loads(v.snapshot_json)),"created_at":v.created_at} for v in versions]
+
+@router.get("/datasets/{dataset_id}/versions/{version}")
+def dataset_version_detail(dataset_id:str,version:int,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    d=owned_dataset(db,dataset_id,user)
+    snapshot=db.scalar(select(GoldenDatasetVersion).where(GoldenDatasetVersion.dataset_id==d.id,GoldenDatasetVersion.version==version))
+    if not snapshot: raise HTTPException(404,"Dataset version not found")
+    return {"dataset_id":d.id,"version":version,"cases":json.loads(snapshot.snapshot_json)}
