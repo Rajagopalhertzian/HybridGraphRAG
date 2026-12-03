@@ -48,4 +48,6 @@ def retrieve(db: Session, workspace_id: str, question: str, top_k: int = 6,
     return output
 
 def query_entities(question: str):
-    return list(dict.fromkeys(re.findall(r"\\b[A-Z][A-Za-z0-9_-]{2,}\\b", question)))[:8]
+    stop = {"what", "where", "when", "who", "which", "how", "does", "did", "are", "the", "and", "for", "with", "from", "about", "tell", "show", "list"}
+    words = re.findall(r"\b[a-z][a-z0-9_-]{2,}\b", question.lower())
+    return list(dict.fromkeys(word for word in words if word not in stop))[:10]
