@@ -1,4 +1,4 @@
-import os, uuid, hashlib
+import os, uuid, hashlib, time
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy import select
@@ -117,19 +117,39 @@ def remove_document(document_id: str, db: Session = Depends(get_db), user: User 
 
 @router.post("/workspaces/{workspace_id}/chat", response_model=ChatResponse)
 def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    started = time.perf_counter()
     require_workspace(db, workspace_id, user)
+    indexed_ids = db.scalars(select(Document.id).where(Document.workspace_id == workspace_id, Document.status == "indexed")).all()
     if payload.document_ids:
-        allowed = db.scalars(select(Document.id).where(Document.workspace_id == workspace_id, Document.id.in_(payload.document_ids), Document.status == "indexed")).all()
-        if set(allowed) != set(payload.document_ids):
+        if not set(payload.document_ids).issubset(set(indexed_ids)):
             raise HTTPException(400, "One or more selected documents are not indexed in this workspace")
-    evidence = retrieve(db, workspace_id, payload.question, payload.top_k, mode="vector" if payload.retrieval_mode == "vector" else "hybrid", document_ids=payload.document_ids)
+        allowed_ids = payload.document_ids
+    else:
+        allowed_ids = indexed_ids
+    evidence = retrieve(db, workspace_id, payload.question, payload.top_k,
+        mode="vector" if payload.retrieval_mode == "vector" else "hybrid",
+        document_ids=allowed_ids)
     claims = []
-    try: claims = graph_search(workspace_id, query_entities(payload.question), document_ids=payload.document_ids) if payload.retrieval_mode in {"graph", "hybrid"} else []
-    except Exception: claims = []
-    if payload.retrieval_mode == "graph": evidence = []
+    if payload.retrieval_mode in {"graph", "hybrid"}:
+        try:
+            claims = graph_search(workspace_id, query_entities(payload.question), document_ids=allowed_ids)
+        except Exception:
+            claims = []
+    if payload.retrieval_mode == "graph":
+        evidence = []
     answer = generate_answer(payload.question, evidence, claims)
     citations = [Citation(document_id=e["document_id"], filename=e["filename"], page_number=e["page_number"],
-                          chunk_id=e["chunk_id"], quote=e["text"][:500]) for e in evidence]
+        chunk_id=e["chunk_id"], quote=e["text"][:500]) for e in evidence]
+    graph_evidence = []
+    for claim in claims:
+        doc = db.get(Document, claim.get("document_id"))
+        chunk = db.get(__import__("app.models.entities", fromlist=["Chunk"]).Chunk, claim.get("chunk_id"))
+        if doc and chunk and doc.status == "indexed" and doc.workspace_id == workspace_id:
+            graph_evidence.append({"subject":claim.get("subject"),"predicate":claim.get("predicate"),
+                "object":claim.get("object"),"document_id":doc.id,"filename":doc.filename,
+                "page_number":chunk.page_number,"chunk_id":chunk.id})
+            citations.append(Citation(document_id=doc.id,filename=doc.filename,page_number=chunk.page_number,
+                chunk_id=chunk.id,quote=f'{claim.get("subject")} —{claim.get("predicate")}→ {claim.get("object")}'))
     if payload.conversation_id:
         conversation = db.get(Conversation, payload.conversation_id)
         if not conversation or conversation.workspace_id != workspace_id or conversation.user_id != user.id:
@@ -140,8 +160,16 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     db.add(Message(conversation_id=conversation.id, role="user", content=payload.question))
     db.add(Message(conversation_id=conversation.id, role="assistant", content=answer))
     db.commit()
-    return ChatResponse(answer=answer, strategy=([payload.retrieval_mode] if payload.retrieval_mode == "graph" else ["dense"] + (["bm25"] if payload.retrieval_mode == "hybrid" else []) + (["graph"] if claims else []),
-                        citations=citations, evidence_quality="supported" if (evidence or claims) else "insufficient_evidence", conversation_id=conversation.id)
+    context_chars=sum(len(x.get("text","")) for x in evidence)+sum(len(str(x)) for x in graph_evidence)
+    trace={"mode":payload.retrieval_mode,"workspace_id":workspace_id,"document_filter":allowed_ids,
+        "vector_candidates":len(evidence) if payload.retrieval_mode!="graph" else 0,
+        "graph_claims":len(graph_evidence),"final_context_sources":len(evidence)+len(graph_evidence),
+        "estimated_context_tokens":context_chars//4,"latency_ms":round((time.perf_counter()-started)*1000,2)}
+    strategy=([payload.retrieval_mode] if payload.retrieval_mode=="graph" else
+        ["dense"]+(["bm25"] if payload.retrieval_mode=="hybrid" else [])+(["graph"] if claims else []))
+    return ChatResponse(answer=answer,strategy=strategy,citations=citations,
+        evidence_quality="supported" if (evidence or claims) else "insufficient_evidence",
+        conversation_id=conversation.id,graph_evidence=graph_evidence,retrieval_trace=trace)
 
 @router.get("/conversations")
 def conversations(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
