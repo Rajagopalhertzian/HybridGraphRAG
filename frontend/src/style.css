@@ -10,3 +10,5 @@
 .version-history{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:12px 0}.version-history strong{font-size:11px;color:#9eb0cf;margin-right:4px}
 
 .chunk.selected{background:#1b3155;border:1px solid #7f99f6;border-radius:9px;padding:12px;margin:8px 0;scroll-margin:30px}
+
+.compare-controls{display:grid;grid-template-columns:1fr 1fr auto;gap:7px;margin:12px 0}.compare-controls select{min-width:0}@media(max-width:600px){.compare-controls{grid-template-columns:1fr}}
