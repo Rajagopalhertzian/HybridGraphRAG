@@ -9,13 +9,23 @@ from app.core.database import get_db
 from app.core.security import get_current_user, require_document_access
 from app.core.config import settings
 from app.models.entities import (User, Workspace, WorkspaceMember, Document, DocumentPermission, AuditEvent, Chunk, Conversation,
-    Message, GoldenDataset, GoldenCase, EvaluationRun, EvaluationResult, AnswerFeedback)
+    Message, GoldenDataset, GoldenDatasetVersion, GoldenCase, EvaluationRun, EvaluationResult, AnswerFeedback)
 from app.schemas import DatasetCreate, GoldenCaseCreate, EvaluationCreate, FeedbackCreate, ConversationUpdate, DocumentPermissionCreate
 from app.services.jobs import enqueue_ingestion, job_queue
 from app.services.graph_store import graph_search
 from app.services.retrieval import query_entities
 
 router=APIRouter()
+
+def snapshot_dataset(db,d,user):
+    cases=db.scalars(select(GoldenCase).where(GoldenCase.dataset_id==d.id).order_by(GoldenCase.created_at)).all()
+    snapshot=[{"id":x.id,"question":x.question,"reference_answer":x.reference_answer,
+        "reference_chunk_ids":json.loads(x.reference_chunk_ids_json or "[]"),
+        "required_entities":json.loads(x.required_entities_json or "[]"),
+        "required_relations":json.loads(x.required_relations_json or "[]"),
+        "answerable":x.answerable,"category":x.category,"difficulty":x.difficulty} for x in cases]
+    db.add(GoldenDatasetVersion(dataset_id=d.id,version=d.version,snapshot_json=json.dumps(snapshot),created_by=user.id))
+    return snapshot
 
 def audit(db,user,workspace_id,action,resource_type,resource_id,metadata=None):
     db.add(AuditEvent(workspace_id=workspace_id,user_id=user.id,action=action,resource_type=resource_type,
@@ -162,7 +172,7 @@ def create_feedback(payload:FeedbackCreate,db:Session=Depends(get_db),user:User=
 def create_dataset(workspace_id:str,payload:DatasetCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     workspace_or_404(db,workspace_id,user)
     d=GoldenDataset(workspace_id=workspace_id,created_by=user.id,name=payload.name,description=payload.description)
-    db.add(d); db.flush(); audit(db,user,workspace_id,"dataset.created","dataset",d.id);db.commit(); return {"id":d.id,"name":d.name,"version":d.version,"case_count":0}
+    db.add(d); db.flush(); snapshot_dataset(db,d,user);audit(db,user,workspace_id,"dataset.created","dataset",d.id);db.commit(); return {"id":d.id,"name":d.name,"version":d.version,"case_count":0}
 
 @router.get("/workspaces/{workspace_id}/datasets")
 def list_datasets(workspace_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -188,15 +198,14 @@ def add_case(dataset_id:str,payload:GoldenCaseCreate,db:Session=Depends(get_db),
         reference_chunk_ids_json=json.dumps(payload.reference_chunk_ids),required_entities_json=json.dumps(payload.required_entities),
         required_relations_json=json.dumps(payload.required_relations),answerable=payload.answerable,
         category=payload.category,difficulty=payload.difficulty)
-    db.add(case); db.flush(); d.version+=1; audit(db,user,d.workspace_id,"dataset.case_added","golden_case",case.id,{"dataset_id":d.id});db.commit()
+    db.add(case); db.flush(); d.version+=1; snapshot_dataset(db,d,user);audit(db,user,d.workspace_id,"dataset.case_added","golden_case",case.id,{"dataset_id":d.id});db.commit()
     return {"id":case.id,"dataset_version":d.version}
 
 @router.delete("/datasets/{dataset_id}/cases/{case_id}")
 def delete_case(dataset_id:str,case_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     d=owned_dataset(db,dataset_id,user); case=db.get(GoldenCase,case_id)
     if not case or case.dataset_id!=d.id: raise HTTPException(404,"Case not found")
-    db.execute(delete(EvaluationResult).where(EvaluationResult.case_id==case_id))
-    db.delete(case); d.version+=1; audit(db,user,d.workspace_id,"dataset.case_deleted","golden_case",case_id,{"dataset_id":d.id});db.commit(); return {"deleted":True,"version":d.version}
+    db.delete(case); d.version+=1; snapshot_dataset(db,d,user);audit(db,user,d.workspace_id,"dataset.case_deleted","golden_case",case_id,{"dataset_id":d.id});db.commit(); return {"deleted":True,"version":d.version}
 
 @router.post("/datasets/{dataset_id}/import")
 async def import_cases(dataset_id:str,file:UploadFile=File(...),db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -218,7 +227,7 @@ async def import_cases(dataset_id:str,file:UploadFile=File(...),db:Session=Depen
             required_relations_json=json.dumps(arr("required_relations")),answerable=str(row.get("answerable","true")).lower()!="false",
             category=str(row.get("category","direct")),difficulty=str(row.get("difficulty","medium"))))
         added+=1
-    d.version+=1; audit(db,user,d.workspace_id,"dataset.imported","dataset",d.id,{"count":added});db.commit(); return {"imported":added,"version":d.version}
+    d.version+=1; snapshot_dataset(db,d,user);audit(db,user,d.workspace_id,"dataset.imported","dataset",d.id,{"count":added});db.commit(); return {"imported":added,"version":d.version}
 
 @router.get("/datasets/{dataset_id}/export")
 def export_dataset(dataset_id:str,format:str="jsonl",db:Session=Depends(get_db),user:User=Depends(get_current_user)):
@@ -245,9 +254,11 @@ def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depend
         except HTTPException: continue
     if payload.document_ids and not set(payload.document_ids).issubset(set(indexed_ids)): raise HTTPException(400,"Evaluation document filter contains non-indexed or unauthorized documents")
     eval_document_ids=payload.document_ids if payload.document_ids else indexed_ids
+    snapshot=db.scalar(select(GoldenDatasetVersion).where(GoldenDatasetVersion.dataset_id==d.id,GoldenDatasetVersion.version==d.version))
+    if not snapshot: raise HTTPException(409,"Dataset version snapshot is missing")
     run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
         document_ids_json=json.dumps(eval_document_ids),model_name=settings.groq_model,
-        dataset_version=d.version,build_version=settings.code_version,
+        dataset_version=d.version,dataset_snapshot_json=snapshot.snapshot_json,build_version=settings.code_version,
         retriever_config_json=json.dumps({"top_k":payload.top_k,"graph_depth":2,"fusion":"rrf","rrf_k":60,"document_filter":eval_document_ids}))
     db.add(run); db.flush();audit(db,user,workspace_id,"evaluation.created","evaluation",run.id,{"dataset_id":d.id,"dataset_version":d.version});db.commit()
     try: enqueue_evaluation(run.id)
