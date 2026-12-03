@@ -1,0 +1,251 @@
+import csv, io, json, uuid
+from pathlib import Path
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Response
+from fastapi.responses import FileResponse
+from sqlalchemy import select, delete
+from sqlalchemy.orm import Session
+from rq.job import Job
+from app.core.database import get_db
+from app.core.security import get_current_user
+from app.core.config import settings
+from app.models.entities import (User, Workspace, WorkspaceMember, Document, Chunk, Conversation,
+    Message, GoldenDataset, GoldenCase, EvaluationRun, EvaluationResult, AnswerFeedback)
+from app.schemas import DatasetCreate, GoldenCaseCreate, EvaluationCreate, FeedbackCreate, ConversationUpdate
+from app.services.jobs import enqueue_ingestion, job_queue
+from app.services.graph_store import graph_search
+from app.services.retrieval import query_entities
+
+router=APIRouter()
+
+def workspace_or_404(db, workspace_id, user):
+    member=db.scalar(select(WorkspaceMember.id).where(WorkspaceMember.workspace_id==workspace_id,
+        WorkspaceMember.user_id==user.id))
+    if not member: raise HTTPException(404,"Workspace not found")
+    return db.get(Workspace,workspace_id)
+
+def owned_document(db, document_id, user):
+    doc=db.get(Document,document_id)
+    if not doc: raise HTTPException(404,"Document not found")
+    workspace_or_404(db,doc.workspace_id,user)
+    return doc
+
+def owned_dataset(db, dataset_id, user):
+    dataset=db.get(GoldenDataset,dataset_id)
+    if not dataset: raise HTTPException(404,"Dataset not found")
+    workspace_or_404(db,dataset.workspace_id,user)
+    return dataset
+
+@router.patch("/documents/{document_id}")
+def rename_document(document_id:str, payload:dict, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    doc=owned_document(db,document_id,user)
+    name=str(payload.get("filename","")).strip()
+    if not name or len(name)>255: raise HTTPException(422,"filename must be 1–255 characters")
+    doc.filename=Path(name).name; db.commit()
+    return {"id":doc.id,"filename":doc.filename}
+
+@router.post("/documents/{document_id}/retry")
+def retry_document(document_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    doc=owned_document(db,document_id,user)
+    if doc.status=="processing": raise HTTPException(409,"Document is already processing")
+    doc.status="queued"; doc.stage="queued"; doc.progress=0; doc.error=None; db.commit()
+    try: enqueue_ingestion(doc.id,retry=True)
+    except Exception as exc:
+        doc.status="failed"; doc.stage="queue_unavailable"; doc.error=str(exc)[:2000]; db.commit()
+        raise HTTPException(503,"Ingestion queue unavailable")
+    return {"id":doc.id,"status":"queued"}
+
+@router.post("/documents/{document_id}/reindex")
+def reindex_document(document_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    return retry_document(document_id,db,user)
+
+@router.get("/documents/{document_id}/preview")
+def preview_document(document_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    doc=owned_document(db,document_id,user)
+    if not Path(doc.file_path).exists(): raise HTTPException(404,"Stored PDF is missing")
+    return FileResponse(doc.file_path,media_type="application/pdf",filename=doc.filename)
+
+@router.get("/documents/{document_id}/chunks")
+def document_chunks(document_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    doc=owned_document(db,document_id,user)
+    chunks=db.scalars(select(Chunk).where(Chunk.document_id==doc.id).order_by(Chunk.page_number,Chunk.id)).all()
+    return [{"id":c.id,"page_number":c.page_number,"text":c.text} for c in chunks]
+
+@router.get("/workspaces/{workspace_id}/graph")
+def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None,
+                    db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user)
+    if document_id:
+        doc=owned_document(db,document_id,user)
+        if doc.workspace_id!=workspace_id: raise HTTPException(404,"Document not found")
+    names=query_entities(q) if q else []
+    claims=graph_search(workspace_id,names,limit=300,document_ids=[document_id] if document_id else None)
+    if not claims and not q:
+        # Empty query returns no fabricated nodes; Neo4j browse API is added below.
+        return {"nodes":[],"edges":[],"message":"No graph claims match this workspace or document yet."}
+    nodes={}
+    edges=[]
+    for claim in claims:
+        for name in (claim.get("subject"),claim.get("object")):
+            if name: nodes[name]={"id":name,"label":name,"source_document_id":claim.get("document_id"),"source_chunk_id":claim.get("chunk_id")}
+        edges.append({"id":f'{claim.get("chunk_id")}:{claim.get("subject")}:{claim.get("predicate")}:{claim.get("object")}',
+          "source":claim.get("subject"),"target":claim.get("object"),"label":claim.get("predicate"),
+          "document_id":claim.get("document_id"),"chunk_id":claim.get("chunk_id")})
+    return {"nodes":list(nodes.values()),"edges":edges}
+
+@router.get("/workspaces/{workspace_id}/conversations")
+def list_workspace_conversations(workspace_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user)
+    rows=db.scalars(select(Conversation).where(Conversation.workspace_id==workspace_id,
+        Conversation.user_id==user.id).order_by(Conversation.created_at.desc())).all()
+    return [{"id":c.id,"title":c.title,"created_at":c.created_at} for c in rows]
+
+@router.get("/conversations/{conversation_id}")
+def conversation_detail(conversation_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    c=db.get(Conversation,conversation_id)
+    if not c or c.user_id!=user.id: raise HTTPException(404,"Conversation not found")
+    workspace_or_404(db,c.workspace_id,user)
+    msgs=db.scalars(select(Message).where(Message.conversation_id==c.id).order_by(Message.created_at)).all()
+    return {"id":c.id,"title":c.title,"messages":[{"id":m.id,"role":m.role,"content":m.content,"created_at":m.created_at} for m in msgs]}
+
+@router.patch("/conversations/{conversation_id}")
+def rename_conversation(conversation_id:str,payload:ConversationUpdate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    c=db.get(Conversation,conversation_id)
+    if not c or c.user_id!=user.id: raise HTTPException(404,"Conversation not found")
+    workspace_or_404(db,c.workspace_id,user); c.title=payload.title.strip(); db.commit()
+    return {"id":c.id,"title":c.title}
+
+@router.delete("/conversations/{conversation_id}")
+def delete_conversation(conversation_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    c=db.get(Conversation,conversation_id)
+    if not c or c.user_id!=user.id: raise HTTPException(404,"Conversation not found")
+    workspace_or_404(db,c.workspace_id,user); db.delete(c); db.commit()
+    return {"deleted":True}
+
+@router.post("/feedback")
+def create_feedback(payload:FeedbackCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    workspace_or_404(db,payload.workspace_id,user)
+    if payload.message_id:
+        msg=db.get(Message,payload.message_id)
+        conv=db.get(Conversation,msg.conversation_id) if msg else None
+        if not conv or conv.workspace_id!=payload.workspace_id or conv.user_id!=user.id:
+            raise HTTPException(404,"Message not found")
+    row=AnswerFeedback(workspace_id=payload.workspace_id,user_id=user.id,message_id=payload.message_id,
+        rating=payload.rating,reason=payload.reason)
+    db.add(row); db.commit(); return {"id":row.id,"saved":True}
+
+@router.post("/workspaces/{workspace_id}/datasets")
+def create_dataset(workspace_id:str,payload:DatasetCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user)
+    d=GoldenDataset(workspace_id=workspace_id,created_by=user.id,name=payload.name,description=payload.description)
+    db.add(d); db.commit(); return {"id":d.id,"name":d.name,"version":d.version,"case_count":0}
+
+@router.get("/workspaces/{workspace_id}/datasets")
+def list_datasets(workspace_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user)
+    rows=db.scalars(select(GoldenDataset).where(GoldenDataset.workspace_id==workspace_id).order_by(GoldenDataset.created_at.desc())).all()
+    return [{"id":d.id,"name":d.name,"version":d.version,"description":d.description,
+        "case_count":len(d.cases),"created_at":d.created_at} for d in rows]
+
+@router.get("/datasets/{dataset_id}")
+def get_dataset(dataset_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    d=owned_dataset(db,dataset_id,user)
+    cases=db.scalars(select(GoldenCase).where(GoldenCase.dataset_id==d.id).order_by(GoldenCase.created_at)).all()
+    return {"id":d.id,"name":d.name,"description":d.description,"version":d.version,
+        "cases":[{"id":x.id,"question":x.question,"reference_answer":x.reference_answer,
+        "reference_chunk_ids":json.loads(x.reference_chunk_ids_json),"required_entities":json.loads(x.required_entities_json),
+        "required_relations":json.loads(x.required_relations_json),"answerable":x.answerable,
+        "category":x.category,"difficulty":x.difficulty} for x in cases]}
+
+@router.post("/datasets/{dataset_id}/cases")
+def add_case(dataset_id:str,payload:GoldenCaseCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    d=owned_dataset(db,dataset_id,user)
+    case=GoldenCase(dataset_id=d.id,question=payload.question,reference_answer=payload.reference_answer,
+        reference_chunk_ids_json=json.dumps(payload.reference_chunk_ids),required_entities_json=json.dumps(payload.required_entities),
+        required_relations_json=json.dumps(payload.required_relations),answerable=payload.answerable,
+        category=payload.category,difficulty=payload.difficulty)
+    db.add(case); d.version+=1; db.commit()
+    return {"id":case.id,"dataset_version":d.version}
+
+@router.delete("/datasets/{dataset_id}/cases/{case_id}")
+def delete_case(dataset_id:str,case_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    d=owned_dataset(db,dataset_id,user); case=db.get(GoldenCase,case_id)
+    if not case or case.dataset_id!=d.id: raise HTTPException(404,"Case not found")
+    db.delete(case); d.version+=1; db.commit(); return {"deleted":True,"version":d.version}
+
+@router.post("/datasets/{dataset_id}/import")
+async def import_cases(dataset_id:str,file:UploadFile=File(...),db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    d=owned_dataset(db,dataset_id,user); raw=(await file.read()).decode("utf-8-sig")
+    if file.filename and file.filename.lower().endswith(".csv"):
+        records=list(csv.DictReader(io.StringIO(raw)))
+    else:
+        records=[json.loads(line) for line in raw.splitlines() if line.strip()]
+    if len(records)>5000: raise HTTPException(413,"Import limited to 5,000 test cases")
+    added=0
+    for row in records:
+        q=str(row.get("question","")).strip()
+        if not q: continue
+        def arr(key):
+            val=row.get(key,[])
+            return json.loads(val) if isinstance(val,str) and val.startswith("[") else (val if isinstance(val,list) else [])
+        db.add(GoldenCase(dataset_id=d.id,question=q,reference_answer=str(row.get("reference_answer","")),
+            reference_chunk_ids_json=json.dumps(arr("reference_chunk_ids")),required_entities_json=json.dumps(arr("required_entities")),
+            required_relations_json=json.dumps(arr("required_relations")),answerable=str(row.get("answerable","true")).lower()!="false",
+            category=str(row.get("category","direct")),difficulty=str(row.get("difficulty","medium"))))
+        added+=1
+    d.version+=1; db.commit(); return {"imported":added,"version":d.version}
+
+@router.get("/datasets/{dataset_id}/export")
+def export_dataset(dataset_id:str,format:str="jsonl",db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    d=owned_dataset(db,dataset_id,user)
+    cases=db.scalars(select(GoldenCase).where(GoldenCase.dataset_id==d.id)).all()
+    records=[{"question":x.question,"reference_answer":x.reference_answer,"reference_chunk_ids":json.loads(x.reference_chunk_ids_json),
+        "required_entities":json.loads(x.required_entities_json),"required_relations":json.loads(x.required_relations_json),
+        "answerable":x.answerable,"category":x.category,"difficulty":x.difficulty} for x in cases]
+    if format=="csv":
+        buf=io.StringIO(); writer=csv.DictWriter(buf,fieldnames=records[0].keys() if records else ["question"]); writer.writeheader(); writer.writerows(records)
+        return Response(buf.getvalue(),media_type="text/csv",headers={"Content-Disposition":f'attachment; filename="{d.name}.csv"'})
+    if format!="jsonl": raise HTTPException(400,"format must be jsonl or csv")
+    body="\n".join(json.dumps(x,ensure_ascii=False) for x in records)
+    return Response(body,media_type="application/x-ndjson",headers={"Content-Disposition":f'attachment; filename="{d.name}.jsonl"'})
+
+@router.post("/workspaces/{workspace_id}/evaluations")
+def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user); d=owned_dataset(db,payload.dataset_id,user)
+    if d.workspace_id!=workspace_id: raise HTTPException(400,"Dataset belongs to another workspace")
+    run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
+        document_ids_json=json.dumps(payload.document_ids),model_name=settings.groq_model)
+    db.add(run); db.commit()
+    try: enqueue_evaluation(run.id)
+    except Exception as exc:
+        run.status="failed"; run.error=f"Queue unavailable: {exc}"[:2000]; db.commit()
+        raise HTTPException(503,"Evaluation queue unavailable")
+    return {"id":run.id,"status":"queued","dataset_version":d.version}
+
+@router.get("/workspaces/{workspace_id}/evaluations")
+def list_evaluations(workspace_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user)
+    runs=db.scalars(select(EvaluationRun).where(EvaluationRun.workspace_id==workspace_id).order_by(EvaluationRun.created_at.desc())).all()
+    return [{"id":r.id,"dataset_id":r.dataset_id,"status":r.status,"summary":json.loads(r.summary_json),"error":r.error,"created_at":r.created_at} for r in runs]
+
+@router.get("/evaluations/{run_id}")
+def evaluation_detail(run_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    run=db.get(EvaluationRun,run_id)
+    if not run: raise HTTPException(404,"Evaluation not found")
+    workspace_or_404(db,run.workspace_id,user)
+    results=db.scalars(select(EvaluationResult).where(EvaluationResult.run_id==run.id)).all()
+    return {"id":run.id,"status":run.status,"summary":json.loads(run.summary_json),"error":run.error,
+        "results":[{"case_id":r.case_id,"mode":r.retrieval_mode,"retrieved_chunk_ids":json.loads(r.retrieved_chunk_ids_json),
+        "evidence":json.loads(r.evidence_json),"metrics":json.loads(r.metrics_json),"latency_ms":r.latency_ms} for r in results]}
+
+@router.post("/evaluations/{run_id}/cancel")
+def cancel_evaluation(run_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    run=db.get(EvaluationRun,run_id)
+    if not run: raise HTTPException(404,"Evaluation not found")
+    workspace_or_404(db,run.workspace_id,user)
+    if run.status in {"queued","running"}:
+        try:
+            job=Job.fetch(f"evaluation:{run.id}",connection=job_queue("evaluation").connection)
+            job.cancel()
+        except Exception: pass
+        run.status="cancelled"; db.commit()
+    return {"id":run.id,"status":run.status}
