@@ -33,23 +33,32 @@ def run_evaluation(db,run):
             for mode in ("vector","graph","hybrid"):
                 started=time.perf_counter()
                 claims=[]
-                if mode=="graph":
-                    claims=graph_search(run.workspace_id,query_entities(question),limit=run.top_k,document_ids=selected)
+                vector_evidence=[]
+                if mode!="graph":
+                    vector_evidence=retrieve(db,run.workspace_id,question,run.top_k,
+                        mode="vector" if mode=="vector" else "hybrid",document_ids=selected)
+                if mode in {"graph","hybrid"}:
+                    claims=graph_search(run.workspace_id,query_entities(question),limit=run.top_k,document_ids=selected,depth=2)
                     live_claims=[]
                     for claim in claims:
                         chunk=db.get(Chunk,claim.get("chunk_id"));doc=db.get(Document,claim.get("document_id"))
-                        if chunk and doc and chunk.document_id==doc.id and doc.workspace_id==run.workspace_id and doc.status=="indexed": live_claims.append(claim)
+                        if chunk and doc and chunk.document_id==doc.id and doc.workspace_id==run.workspace_id and doc.status=="indexed":
+                            live_claims.append(claim)
                     claims=live_claims
-                    retrieved=[{"chunk_id":x.get("chunk_id"),"document_id":x.get("document_id"),
-                        "text":f'{x.get("subject")} {x.get("predicate")} {x.get("object")}',
-                        "page_number":1,"filename":"Graph evidence"} for x in claims]
-                    answer=generate_answer(question,[],claims)
-                else:
-                    retrieved=retrieve(db,run.workspace_id,question,run.top_k,mode=mode,document_ids=selected)
-                    answer=generate_answer(question,retrieved,[])
+                graph_rows=[{"chunk_id":x.get("chunk_id"),"document_id":x.get("document_id"),
+                    "text":f'{x.get("subject")} {x.get("predicate")} {x.get("object")}',
+                    "page_number":1,"filename":"Graph evidence"} for x in claims]
+                retrieved=vector_evidence if mode=="vector" else graph_rows if mode=="graph" else vector_evidence+graph_rows
+                # Deduplicate chunk IDs for evidence-ranking metrics while preserving graph triples separately.
+                seen=set();ranked=[]
+                for item in retrieved:
+                    key=str(item.get("chunk_id"))
+                    if key not in seen: seen.add(key);ranked.append(item)
+                retrieved=ranked
+                answer=generate_answer(question,vector_evidence,claims)
                 latency=(time.perf_counter()-started)*1000
                 deterministic=_rank_metrics(retrieved,expected,run.top_k)
-                contexts=[x.get("text","") for x in retrieved]
+                contexts=[x.get("text","") for x in vector_evidence]+[x.get("text","") for x in graph_rows]
                 ragas_scores={}
                 if settings.ragas_enabled and settings.groq_api_key:
                     try:
@@ -59,11 +68,11 @@ def run_evaluation(db,run):
                         ragas_scores={"runner":{"score":None,"status":"error","reason":str(exc)[:500]}}
                 else:
                     ragas_scores={"runner":{"score":None,"status":"skipped","reason":"RAGAS disabled in configuration" if not settings.ragas_enabled else "GROQ_API_KEY is not configured"}}
-                graph_metrics=_graph_metrics(claims,case) if mode=="graph" else {}
+                graph_metrics=_graph_metrics(claims,case) if mode in {"graph","hybrid"} else {}
                 metrics={**deterministic,"graph_specific":graph_metrics,"ragas":ragas_scores,"answerable":case.get("answerable",True)}
                 db.add(EvaluationResult(run_id=run.id,case_id=case_id,question=question,retrieval_mode=mode,
                     retrieved_chunk_ids_json=json.dumps([str(x.get("chunk_id")) for x in retrieved]),
-                    evidence_json=json.dumps(retrieved,default=str),metrics_json=json.dumps(metrics),
+                    evidence_json=json.dumps({"chunks":retrieved,"graph_claims":claims},default=str),metrics_json=json.dumps(metrics),
                     latency_ms=latency))
                 bucket=aggregate[mode];bucket["n"]+=1;bucket["latencies"].append(latency)
                 for name,value in deterministic.items():
