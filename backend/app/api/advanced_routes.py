@@ -254,18 +254,19 @@ def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depend
         except HTTPException: continue
     if payload.document_ids and not set(payload.document_ids).issubset(set(indexed_ids)): raise HTTPException(400,"Evaluation document filter contains non-indexed or unauthorized documents")
     eval_document_ids=payload.document_ids if payload.document_ids else indexed_ids
-    snapshot=db.scalar(select(GoldenDatasetVersion).where(GoldenDatasetVersion.dataset_id==d.id,GoldenDatasetVersion.version==d.version))
-    if not snapshot: raise HTTPException(409,"Dataset version snapshot is missing")
+    chosen_version=payload.dataset_version or d.version
+    snapshot=db.scalar(select(GoldenDatasetVersion).where(GoldenDatasetVersion.dataset_id==d.id,GoldenDatasetVersion.version==chosen_version))
+    if not snapshot: raise HTTPException(404,"Requested dataset version does not exist")
     run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
         document_ids_json=json.dumps(eval_document_ids),model_name=settings.groq_model,
-        dataset_version=d.version,dataset_snapshot_json=snapshot.snapshot_json,build_version=settings.code_version,
+        dataset_version=chosen_version,dataset_snapshot_json=snapshot.snapshot_json,build_version=settings.code_version,
         retriever_config_json=json.dumps({"top_k":payload.top_k,"graph_depth":2,"fusion":"rrf","rrf_k":60,"document_filter":eval_document_ids}))
-    db.add(run); db.flush();audit(db,user,workspace_id,"evaluation.created","evaluation",run.id,{"dataset_id":d.id,"dataset_version":d.version});db.commit()
+    db.add(run); db.flush();audit(db,user,workspace_id,"evaluation.created","evaluation",run.id,{"dataset_id":d.id,"dataset_version":chosen_version});db.commit()
     try: enqueue_evaluation(run.id)
     except Exception as exc:
         run.status="failed"; run.error=f"Queue unavailable: {exc}"[:2000]; db.commit()
         raise HTTPException(503,"Evaluation queue unavailable")
-    return {"id":run.id,"status":"queued","dataset_version":d.version,"model":run.model_name,"build_version":run.build_version,"prompt_version":run.prompt_version}
+    return {"id":run.id,"status":"queued","dataset_version":chosen_version,"model":run.model_name,"build_version":run.build_version,"prompt_version":run.prompt_version}
 
 @router.get("/workspaces/{workspace_id}/evaluations")
 def list_evaluations(workspace_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
