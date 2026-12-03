@@ -152,6 +152,8 @@ class EvaluationResult(Base):
     run_id: Mapped[str] = mapped_column(ForeignKey("evaluation_runs.id", ondelete="CASCADE"), index=True)
     case_id: Mapped[str] = mapped_column(String(36), index=True)
     question: Mapped[str] = mapped_column(Text, default="")
+    answer: Mapped[str] = mapped_column(Text, default="")
+    reference_answer: Mapped[str] = mapped_column(Text, default="")
     retrieval_mode: Mapped[str] = mapped_column(String(20))
     retrieved_chunk_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     evidence_json: Mapped[str] = mapped_column(Text, default="[]")
