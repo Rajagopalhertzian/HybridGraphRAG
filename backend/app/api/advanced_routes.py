@@ -48,7 +48,8 @@ def retry_document(document_id:str, db:Session=Depends(get_db), user:User=Depend
     doc=owned_document(db,document_id,user)
     if doc.status=="processing": raise HTTPException(409,"Document is already processing")
     doc.status="queued"; doc.stage="queued"; doc.progress=0; doc.error=None; db.commit()
-    try: enqueue_ingestion(doc.id,retry=True)
+    try:
+        job=enqueue_ingestion(doc.id,retry=True); doc.ingestion_job_id=job.id; db.commit()
     except Exception as exc:
         doc.status="failed"; doc.stage="queue_unavailable"; doc.error=str(exc)[:2000]; db.commit()
         raise HTTPException(503,"Ingestion queue unavailable")
