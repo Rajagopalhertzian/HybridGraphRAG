@@ -17,6 +17,7 @@ def upgrade():
     if "documents" in inspector.get_table_names():
         existing={c["name"] for c in inspector.get_columns("documents")}
         additions=[
+          ("ingestion_job_id",sa.String(100), "NULL"),
           ("progress",sa.Integer(), "0"),
           ("stage",sa.String(40), "'queued'"),
           ("file_size",sa.Integer(), "0"),
@@ -29,6 +30,6 @@ def upgrade():
         ]
         for name,typ,default in additions:
             if name not in existing:
-                op.add_column("documents",sa.Column(name,typ,nullable=False,server_default=sa.text(default)))
+                op.add_column("documents",sa.Column(name,typ,nullable=(name=="ingestion_job_id"),server_default=None if name=="ingestion_job_id" else sa.text(default)))
 def downgrade():
     pass
