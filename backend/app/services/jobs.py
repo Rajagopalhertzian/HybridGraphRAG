@@ -1,7 +1,7 @@
 """Durable Redis/RQ dispatch for ingestion and evaluation tasks."""
 import uuid
 from redis import Redis
-from rq import Queue
+from rq import Queue, Retry
 from app.core.config import settings
 
 def redis_connection():
@@ -17,7 +17,7 @@ def enqueue_ingestion(document_id: str, *, retry: bool = False):
         job_id=f"ingest:{document_id}:{uuid.uuid4().hex}",
         job_timeout=settings.job_timeout_seconds,
         result_ttl=86400, failure_ttl=604800,
-        retry=None,
+        retry=Retry(max=3, interval=[10,30,90]),
     )
 
 def enqueue_evaluation(run_id: str):
