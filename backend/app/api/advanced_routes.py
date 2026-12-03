@@ -77,6 +77,7 @@ def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None
     if document_id:
         doc=owned_document(db,document_id,user)
         if doc.workspace_id!=workspace_id: raise HTTPException(404,"Document not found")
+        if doc.status!="indexed": raise HTTPException(409,"Graph is available only after document indexing completes")
     names=query_entities(q) if q else []
     indexed=db.scalars(select(Document.id).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
     scope=[document_id] if document_id else indexed
