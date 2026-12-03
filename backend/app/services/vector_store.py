@@ -31,13 +31,14 @@ def upsert_chunks(workspace_id: str, document_id: str, chunks: list[dict]):
     ) for c, v in zip(chunks, vectors)]
     client().upsert(collection_name=settings.qdrant_collection, points=points)
 
-def search(workspace_id: str, query: str, limit: int = 8):
+def search(workspace_id: str, query: str, limit: int = 8, document_ids: list[str] | None = None):
     vector = embed([query])[0]
+    conditions = [models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id))]
+    if document_ids:
+        conditions.append(models.FieldCondition(key="document_id", match=models.MatchAny(any=document_ids)))
     result = client().query_points(
         collection_name=settings.qdrant_collection, query=vector, limit=limit,
-        query_filter=models.Filter(must=[
-            models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id))
-        ]), with_payload=True
+        query_filter=models.Filter(must=conditions), with_payload=True
     )
     return result.points
 
