@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.core.security import get_current_user, hash_password, verify_password, create_access_token
+from app.core.security import get_current_user, require_document_access, hash_password, verify_password, create_access_token
 from app.models.entities import User, Workspace, WorkspaceMember, Document, Chunk, Conversation, Message
 from app.schemas import RegisterRequest, LoginRequest, TokenResponse, WorkspaceCreate, WorkspaceResponse, ChatRequest, ChatResponse, Citation
 from app.core.config import settings
@@ -92,6 +92,11 @@ async def upload_document(workspace_id: str, file: UploadFile = File(...),
 def list_documents(workspace_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     require_workspace(db, workspace_id, user)
     docs = db.scalars(select(Document).where(Document.workspace_id == workspace_id).order_by(Document.created_at.desc())).all()
+    visible=[]
+    for doc in docs:
+        try: require_document_access(db,doc,user,"read"); visible.append(doc)
+        except HTTPException: continue
+    docs=visible
     return [{"id": d.id, "filename": d.filename, "status": d.status, "stage": d.stage, "progress": d.progress, "file_size": d.file_size, "page_count": d.page_count, "chunk_count": d.chunk_count, "entity_count": d.entity_count, "relation_count": d.relation_count, "duration_ms": d.duration_ms, "created_at": d.created_at, "updated_at": d.updated_at, "error": d.error} for d in docs]
 
 @router.get("/documents/{document_id}")
@@ -99,7 +104,7 @@ def get_document(document_id: str, db: Session = Depends(get_db), user: User = D
     doc = db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
-    require_workspace(db, doc.workspace_id, user)
+    require_document_access(db,doc,user,"read")
     return {"id": doc.id, "filename": doc.filename, "status": doc.status, "stage": doc.stage, "progress": doc.progress, "file_size": doc.file_size, "page_count": doc.page_count, "chunk_count": doc.chunk_count, "entity_count": doc.entity_count, "relation_count": doc.relation_count, "duration_ms": doc.duration_ms, "error": doc.error}
 
 @router.delete("/documents/{document_id}")
@@ -107,7 +112,7 @@ def remove_document(document_id: str, db: Session = Depends(get_db), user: User 
     doc = db.get(Document, document_id)
     if not doc:
         raise HTTPException(404, "Document not found")
-    require_workspace(db, doc.workspace_id, user)
+    require_document_access(db,doc,user,"write")
     try: delete_vectors(doc.id)
     except Exception: pass
     try: delete_document_claims(doc.id)
@@ -120,13 +125,15 @@ def remove_document(document_id: str, db: Session = Depends(get_db), user: User 
 def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     started = time.perf_counter()
     require_workspace(db, workspace_id, user)
-    indexed_ids = db.scalars(select(Document.id).where(Document.workspace_id == workspace_id, Document.status == "indexed")).all()
+    indexed_docs = db.scalars(select(Document).where(Document.workspace_id == workspace_id, Document.status == "indexed")).all()
+    allowed_ids=[]
+    for document in indexed_docs:
+        try: require_document_access(db,document,user,"read"); allowed_ids.append(document.id)
+        except HTTPException: continue
     if payload.document_ids:
-        if not set(payload.document_ids).issubset(set(indexed_ids)):
-            raise HTTPException(400, "One or more selected documents are not indexed in this workspace")
-        allowed_ids = payload.document_ids
-    else:
-        allowed_ids = indexed_ids
+        if not set(payload.document_ids).issubset(set(allowed_ids)):
+            raise HTTPException(400, "One or more selected documents are not indexed or permitted in this workspace")
+        allowed_ids=payload.document_ids
     evidence = retrieve(db, workspace_id, payload.question, payload.top_k,
         mode="vector" if payload.retrieval_mode == "vector" else "hybrid",
         document_ids=allowed_ids)
