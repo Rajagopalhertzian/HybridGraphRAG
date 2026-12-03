@@ -94,6 +94,12 @@ def _graph_metrics(claims,case):
         entity_precision=true/max(len(predicted_entities),1)
         entity_recall=true/len(expected_entities)
         entity_f1=2*entity_precision*entity_recall/max(entity_precision+entity_recall,1e-12)
-    relation_coverage=(len(expected_relations & predicted_relations)/len(expected_relations)) if expected_relations else None
+    if expected_relations:
+        relation_true=len(expected_relations & predicted_relations)
+        relation_precision=relation_true/max(len(predicted_relations),1)
+        relation_recall=relation_true/len(expected_relations)
+        relation_f1=2*relation_precision*relation_recall/max(relation_precision+relation_recall,1e-12)
+    else: relation_precision=relation_recall=relation_f1=None
     return {"entity_precision":entity_precision,"entity_recall":entity_recall,"entity_f1":entity_f1,
-            "required_relation_coverage":relation_coverage,"graph_claim_count":len(claims)}
+            "relation_precision":relation_precision,"relation_recall":relation_recall,"relation_f1":relation_f1,
+            "gold_relation_coverage":relation_recall,"graph_claim_count":len(claims)}
