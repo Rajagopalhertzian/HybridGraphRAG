@@ -23,22 +23,25 @@ def _rank_metrics(retrieved, expected, k):
 def run_evaluation(db, run):
     run.status = "running"; run.started_at = datetime.now(timezone.utc); db.commit()
     cases = db.scalars(select(GoldenCase).where(GoldenCase.dataset_id == run.dataset_id)).all()
+    selected_document_ids = json.loads(run.document_ids_json or "[]") or None
     scores = {mode: {"n": 0, "precision": [], "recall": [], "mrr": [], "ndcg": [], "latency_ms": []}
               for mode in ("vector", "graph", "hybrid")}
     try:
         for case in cases:
+            if run.status == "cancelled": return
             for mode in ("vector", "graph", "hybrid"):
                 started = time.perf_counter()
                 if mode == "graph":
-                    claims = graph_search(run.workspace_id, query_entities(case.question), limit=run.top_k)
+                    claims = graph_search(run.workspace_id, query_entities(case.question), limit=run.top_k, document_ids=selected_document_ids)
                     retrieved = [{"chunk_id": c.get("chunk_id"), "document_id": c.get("document_id"),
                                   "text": f"{c.get('subject')} {c.get('predicate')} {c.get('object')}",
                                   "page_number": 1, "filename": "Graph evidence"} for c in claims]
                 else:
                     retrieved = retrieve(db, run.workspace_id, case.question, run.top_k, mode=mode,
-                                        document_ids=run.document_ids or None)
+                                        document_ids=selected_document_ids)
                 elapsed = (time.perf_counter() - started) * 1000
-                metrics = _rank_metrics(retrieved, case.reference_chunk_ids or [], run.top_k)
+                expected = json.loads(case.reference_chunk_ids_json or "[]")
+                metrics = _rank_metrics(retrieved, expected, run.top_k)
                 row = EvaluationResult(run_id=run.id, case_id=case.id, retrieval_mode=mode,
                     retrieved_chunk_ids=[str(x.get("chunk_id")) for x in retrieved],
                     evidence_json=json.dumps(retrieved, default=str), metrics_json=json.dumps(metrics),
