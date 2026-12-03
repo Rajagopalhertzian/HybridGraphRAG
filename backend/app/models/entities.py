@@ -138,7 +138,7 @@ class EvaluationRun(Base):
     build_version: Mapped[str] = mapped_column(String(80), default="local")
     document_ids_json: Mapped[str] = mapped_column(Text, default="[]")
     model_name: Mapped[str] = mapped_column(String(120), default="")
-    prompt_version: Mapped[str] = mapped_column(String(40), default="evidence-v1")
+    prompt_version: Mapped[str] = mapped_column(String(40), default="evidence-v2")
     retriever_config_json: Mapped[str] = mapped_column(Text, default="{}")
     summary_json: Mapped[str] = mapped_column(Text, default="{}")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
