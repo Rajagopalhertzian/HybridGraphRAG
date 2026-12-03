@@ -24,6 +24,7 @@ def upgrade():
           ("file_size",sa.Integer(), "0"),
           ("page_count",sa.Integer(), "0"),
           ("chunk_count",sa.Integer(), "0"),
+          ("token_count",sa.Integer(), "0"),
           ("entity_count",sa.Integer(), "0"),
           ("relation_count",sa.Integer(), "0"),
           ("duration_ms",sa.Integer(), "0"),
