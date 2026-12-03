@@ -247,7 +247,8 @@ def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depend
     eval_document_ids=payload.document_ids if payload.document_ids else indexed_ids
     run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
         document_ids_json=json.dumps(eval_document_ids),model_name=settings.groq_model,
-        dataset_version=d.version,build_version=settings.code_version)
+        dataset_version=d.version,build_version=settings.code_version,
+        retriever_config_json=json.dumps({"top_k":payload.top_k,"graph_depth":2,"fusion":"rrf","rrf_k":60,"document_filter":eval_document_ids}))
     db.add(run); db.flush();audit(db,user,workspace_id,"evaluation.created","evaluation",run.id,{"dataset_id":d.id,"dataset_version":d.version});db.commit()
     try: enqueue_evaluation(run.id)
     except Exception as exc:
