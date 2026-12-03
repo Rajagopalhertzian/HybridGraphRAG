@@ -45,9 +45,12 @@ def run_evaluation(db,run):
                         if chunk and doc and chunk.document_id==doc.id and doc.workspace_id==run.workspace_id and doc.status=="indexed":
                             live_claims.append(claim)
                     claims=live_claims
-                graph_rows=[{"chunk_id":x.get("chunk_id"),"document_id":x.get("document_id"),
-                    "text":f'{x.get("subject")} {x.get("predicate")} {x.get("object")}',
-                    "page_number":1,"filename":"Graph evidence"} for x in claims]
+                graph_rows=[]
+                for claim in claims:
+                    source_chunk=db.get(Chunk,claim.get("chunk_id"));source_doc=db.get(Document,claim.get("document_id"))
+                    graph_rows.append({"chunk_id":claim.get("chunk_id"),"document_id":claim.get("document_id"),
+                        "text":f'{claim.get("subject")} {claim.get("predicate")} {claim.get("object")}',
+                        "page_number":source_chunk.page_number,"filename":source_doc.filename})
                 retrieved=vector_evidence if mode=="vector" else graph_rows if mode=="graph" else vector_evidence+graph_rows
                 # Deduplicate chunk IDs for evidence-ranking metrics while preserving graph triples separately.
                 seen=set();ranked=[]
