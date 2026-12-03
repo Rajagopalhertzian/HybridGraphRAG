@@ -42,6 +42,7 @@ export default function App(){
    }catch(e:any){setError(e.message);}
  }
  useEffect(()=>{if(!token)return;api("/workspaces").then((w:any[])=>{setWorkspaces(w);if(w[0])loadWorkspace(w[0].id);}).catch((e:any)=>setError(e.message));},[token]);
+ useEffect(()=>{if(selectedChunkId&&detail){document.getElementById("chunk-"+selectedChunkId)?.scrollIntoView({behavior:"smooth",block:"center"});}},[selectedChunkId,chunks,detail]);
  useEffect(()=>{if(view==="settings"&&workspaceId)api("/workspaces/"+workspaceId+"/audit?limit=100").then(setAuditEvents).catch(()=>{});},[view,workspaceId,api]);
  useEffect(()=>{if(!token||!workspaceId)return;const timer=window.setInterval(()=>{api("/workspaces/"+workspaceId+"/documents").then(setDocs).catch(()=>{});api("/workspaces/"+workspaceId+"/evaluations").then(setRuns).catch(()=>{});},2500);return()=>window.clearInterval(timer);},[token,workspaceId,api]);
  async function createWorkspace(){try{const d=await api("/workspaces",{method:"POST",body:JSON.stringify({name:workspaceName})});setWorkspaces(w=>[...w,d]);await loadWorkspace(d.id);}catch(e:any){setError(e.message);}}
