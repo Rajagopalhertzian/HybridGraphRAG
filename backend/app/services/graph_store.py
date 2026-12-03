@@ -23,7 +23,9 @@ def extract_claims(text: str) -> list[dict]:
 
 def store_claims(workspace_id: str, document_id: str, chunk_id: str, claims: list[dict]):
     if not claims:
-        return
+        return 0, 0
+    entity_names = set()
+    relation_count = 0
     driver = GraphDatabase.driver(settings.neo4j_uri, auth=(settings.neo4j_username, settings.neo4j_password))
     try:
         with driver.session() as session:
@@ -33,6 +35,7 @@ def store_claims(workspace_id: str, document_id: str, chunk_id: str, claims: lis
                 obj = str(claim.get("object", "")).strip()
                 if not subject or not obj:
                     continue
+                entity_names.update((subject, obj)); relation_count += 1
                 session.run(
                     'MERGE (s:Entity {workspace_id:$ws, canonical_name:$subject}) '
                     'MERGE (o:Entity {workspace_id:$ws, canonical_name:$object}) '
@@ -44,6 +47,7 @@ def store_claims(workspace_id: str, document_id: str, chunk_id: str, claims: lis
                 )
     finally:
         driver.close()
+    return len(entity_names), relation_count
 
 def graph_search(workspace_id: str, entity_names: list[str], limit: int = 20, document_ids: list[str] | None = None):
 
