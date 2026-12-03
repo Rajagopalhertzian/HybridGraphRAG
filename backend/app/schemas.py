@@ -40,6 +40,7 @@ class ChatResponse(BaseModel):
     citations: list[Citation]
     evidence_quality: Literal["supported", "partially_supported", "insufficient_evidence"]
     conversation_id: str | None = None
+    message_id: str | None = None
     graph_evidence: list[dict] = Field(default_factory=list)
     retrieval_trace: dict = Field(default_factory=dict)
 
