@@ -53,13 +53,16 @@ def run_evaluation(db,run):
                         ragas_scores={"runner":{"score":None,"status":"error","reason":str(exc)[:500]}}
                 else:
                     ragas_scores={"runner":{"score":None,"status":"skipped","reason":"GROQ_API_KEY is not configured"}}
-                metrics={**deterministic,"ragas":ragas_scores,"answerable":case.answerable}
+                graph_metrics=_graph_metrics(claims,case) if mode=="graph" else {}
+                metrics={**deterministic,"graph_specific":graph_metrics,"ragas":ragas_scores,"answerable":case.answerable}
                 db.add(EvaluationResult(run_id=run.id,case_id=case.id,retrieval_mode=mode,
                     retrieved_chunk_ids_json=json.dumps([str(x.get("chunk_id")) for x in retrieved]),
                     evidence_json=json.dumps(retrieved,default=str),metrics_json=json.dumps(metrics),
                     latency_ms=latency))
                 bucket=aggregate[mode];bucket["n"]+=1;bucket["latencies"].append(latency)
                 for name,value in deterministic.items():
+                    if value is not None:bucket["det"].setdefault(name,[]).append(value)
+                for name,value in graph_metrics.items():
                     if value is not None:bucket["det"].setdefault(name,[]).append(value)
                 for name,result in ragas_scores.items():
                     if result.get("score") is not None:bucket["ragas"].setdefault(name,[]).append(result["score"])
@@ -77,3 +80,20 @@ def run_evaluation(db,run):
 
 def _mean(values):
     return sum(values)/len(values) if values else None
+
+def _graph_metrics(claims,case):
+    import re
+    expected_entities={str(x).strip().lower() for x in json.loads(case.required_entities_json or "[]") if str(x).strip()}
+    expected_relations={str(x).strip().lower() for x in json.loads(case.required_relations_json or "[]") if str(x).strip()}
+    predicted_entities={str(value).strip().lower() for claim in claims for value in (claim.get("subject"),claim.get("object")) if value}
+    predicted_relations={str(claim.get("predicate","")).strip().lower() for claim in claims if claim.get("predicate")}
+    if not expected_entities:
+        entity_precision=entity_recall=entity_f1=None
+    else:
+        true=len(expected_entities & predicted_entities)
+        entity_precision=true/max(len(predicted_entities),1)
+        entity_recall=true/len(expected_entities)
+        entity_f1=2*entity_precision*entity_recall/max(entity_precision+entity_recall,1e-12)
+    relation_coverage=(len(expected_relations & predicted_relations)/len(expected_relations)) if expected_relations else None
+    return {"entity_precision":entity_precision,"entity_recall":entity_recall,"entity_f1":entity_f1,
+            "required_relation_coverage":relation_coverage,"graph_claim_count":len(claims)}
