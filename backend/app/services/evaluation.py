@@ -21,26 +21,27 @@ def _rank_metrics(retrieved, expected, k):
 
 def run_evaluation(db,run):
     run.status="running";run.started_at=datetime.now(timezone.utc);db.commit()
-    cases=db.scalars(select(GoldenCase).where(GoldenCase.dataset_id==run.dataset_id)).all()
+    cases=json.loads(run.dataset_snapshot_json or "[]")
     selected=json.loads(run.document_ids_json or "[]")
     aggregate={mode:{"n":0,"det":{},"ragas":{},"latencies":[]} for mode in ("vector","graph","hybrid")}
     try:
         for case in cases:
             db.refresh(run)
             if run.status=="cancelled": return
-            expected=json.loads(case.reference_chunk_ids_json or "[]")
+            case_id=case["id"];question=case["question"];reference=case.get("reference_answer","")
+            expected=case.get("reference_chunk_ids",[])
             for mode in ("vector","graph","hybrid"):
                 started=time.perf_counter()
                 claims=[]
                 if mode=="graph":
-                    claims=graph_search(run.workspace_id,query_entities(case.question),limit=run.top_k,document_ids=selected)
+                    claims=graph_search(run.workspace_id,query_entities(question),limit=run.top_k,document_ids=selected)
                     retrieved=[{"chunk_id":x.get("chunk_id"),"document_id":x.get("document_id"),
                         "text":f'{x.get("subject")} {x.get("predicate")} {x.get("object")}',
                         "page_number":1,"filename":"Graph evidence"} for x in claims]
-                    answer=generate_answer(case.question,[],claims)
+                    answer=generate_answer(question,[],claims)
                 else:
-                    retrieved=retrieve(db,run.workspace_id,case.question,run.top_k,mode=mode,document_ids=selected)
-                    answer=generate_answer(case.question,retrieved,[])
+                    retrieved=retrieve(db,run.workspace_id,question,run.top_k,mode=mode,document_ids=selected)
+                    answer=generate_answer(question,retrieved,[])
                 latency=(time.perf_counter()-started)*1000
                 deterministic=_rank_metrics(retrieved,expected,run.top_k)
                 contexts=[x.get("text","") for x in retrieved]
@@ -48,14 +49,14 @@ def run_evaluation(db,run):
                 if settings.ragas_enabled and settings.groq_api_key:
                     try:
                         from app.services.ragas_runner import score_ragas
-                        ragas_scores=score_ragas(case.question,answer,contexts,case.reference_answer or "")
+                        ragas_scores=score_ragas(question,answer,contexts,reference or "")
                     except Exception as exc:
                         ragas_scores={"runner":{"score":None,"status":"error","reason":str(exc)[:500]}}
                 else:
                     ragas_scores={"runner":{"score":None,"status":"skipped","reason":"RAGAS disabled in configuration" if not settings.ragas_enabled else "GROQ_API_KEY is not configured"}}
                 graph_metrics=_graph_metrics(claims,case) if mode=="graph" else {}
-                metrics={**deterministic,"graph_specific":graph_metrics,"ragas":ragas_scores,"answerable":case.answerable}
-                db.add(EvaluationResult(run_id=run.id,case_id=case.id,retrieval_mode=mode,
+                metrics={**deterministic,"graph_specific":graph_metrics,"ragas":ragas_scores,"answerable":case.get("answerable",True)}
+                db.add(EvaluationResult(run_id=run.id,case_id=case_id,question=question,retrieval_mode=mode,
                     retrieved_chunk_ids_json=json.dumps([str(x.get("chunk_id")) for x in retrieved]),
                     evidence_json=json.dumps(retrieved,default=str),metrics_json=json.dumps(metrics),
                     latency_ms=latency))
@@ -82,9 +83,8 @@ def _mean(values):
     return sum(values)/len(values) if values else None
 
 def _graph_metrics(claims,case):
-    import re
-    expected_entities={str(x).strip().lower() for x in json.loads(case.required_entities_json or "[]") if str(x).strip()}
-    expected_relations={str(x).strip().lower() for x in json.loads(case.required_relations_json or "[]") if str(x).strip()}
+    expected_entities={str(x).strip().lower() for x in case.get("required_entities",[]) if str(x).strip()}
+    expected_relations={str(x).strip().lower() for x in case.get("required_relations",[]) if str(x).strip()}
     predicted_entities={str(value).strip().lower() for claim in claims for value in (claim.get("subject"),claim.get("object")) if value}
     predicted_relations={str(claim.get("predicate","")).strip().lower() for claim in claims if claim.get("predicate")}
     if not expected_entities:
