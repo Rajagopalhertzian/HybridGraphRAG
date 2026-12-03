@@ -2,7 +2,7 @@ import csv, io, json, uuid
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Response
 from fastapi.responses import FileResponse
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, update
 from sqlalchemy.orm import Session
 from rq.job import Job
 from app.core.database import get_db
@@ -140,7 +140,10 @@ def rename_conversation(conversation_id:str,payload:ConversationUpdate,db:Sessio
 def delete_conversation(conversation_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     c=db.get(Conversation,conversation_id)
     if not c or c.user_id!=user.id: raise HTTPException(404,"Conversation not found")
-    workspace_or_404(db,c.workspace_id,user); db.delete(c); db.commit()
+    workspace_or_404(db,c.workspace_id,user)
+    message_ids=db.scalars(select(Message.id).where(Message.conversation_id==c.id)).all()
+    if message_ids: db.execute(update(AnswerFeedback).where(AnswerFeedback.message_id.in_(message_ids)).values(message_id=None))
+    db.delete(c); db.commit()
     return {"deleted":True}
 
 @router.post("/feedback")
@@ -192,6 +195,7 @@ def add_case(dataset_id:str,payload:GoldenCaseCreate,db:Session=Depends(get_db),
 def delete_case(dataset_id:str,case_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     d=owned_dataset(db,dataset_id,user); case=db.get(GoldenCase,case_id)
     if not case or case.dataset_id!=d.id: raise HTTPException(404,"Case not found")
+    db.execute(delete(EvaluationResult).where(EvaluationResult.case_id==case_id))
     db.delete(case); d.version+=1; audit(db,user,d.workspace_id,"dataset.case_deleted","golden_case",case_id,{"dataset_id":d.id});db.commit(); return {"deleted":True,"version":d.version}
 
 @router.post("/datasets/{dataset_id}/import")
