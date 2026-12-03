@@ -2,7 +2,7 @@
 import math, time, json
 from datetime import datetime, timezone
 from sqlalchemy import select
-from app.models.entities import GoldenCase, EvaluationResult, EvaluationRun, Document
+from app.models.entities import GoldenCase, EvaluationResult, EvaluationRun
 from app.services.retrieval import retrieve
 from app.services.generation import generate_answer
 from app.services.graph_store import graph_search
@@ -12,7 +12,7 @@ def _rank_metrics(retrieved, expected, k):
     relevant = set(expected or [])
     ids = [str(x.get("chunk_id")) for x in retrieved[:k]]
     hits = [1 if x in relevant else 0 for x in ids]
-    precision = sum(hits) / max(len(ids), 1)
+    precision = sum(hits) / k
     recall = sum(hits) / max(len(relevant), 1) if relevant else None
     rr = next((1 / i for i, hit in enumerate(hits, 1) if hit), 0.0)
     dcg = sum(hit / math.log2(i + 1) for i, hit in enumerate(hits, 1))
@@ -43,7 +43,7 @@ def run_evaluation(db, run):
                 expected = json.loads(case.reference_chunk_ids_json or "[]")
                 metrics = _rank_metrics(retrieved, expected, run.top_k)
                 row = EvaluationResult(run_id=run.id, case_id=case.id, retrieval_mode=mode,
-                    retrieved_chunk_ids=[str(x.get("chunk_id")) for x in retrieved],
+                    retrieved_chunk_ids_json=json.dumps([str(x.get("chunk_id")) for x in retrieved]),
                     evidence_json=json.dumps(retrieved, default=str), metrics_json=json.dumps(metrics),
                     latency_ms=elapsed)
                 db.add(row); bucket = scores[mode]; bucket["n"] += 1; bucket["latency_ms"].append(elapsed)
