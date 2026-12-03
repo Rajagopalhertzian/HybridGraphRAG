@@ -4,6 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from app.core.config import settings
 from app.core.database import Base, engine, SessionLocal
+from app.models.entities import Document
+from sqlalchemy import select
+from rq.job import Job
+from app.services.jobs import job_queue, enqueue_ingestion
 from app.models import entities
 from app.api.routes import router
 from app.api.advanced_routes import router as advanced_router
@@ -17,6 +21,21 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     try: ensure_collection()
     except Exception as exc: app.state.qdrant_error=str(exc)
+    # Recover queued/processing documents whose RQ job was lost or failed across restart.
+    db=SessionLocal()
+    try:
+        pending=db.scalars(select(Document).where(Document.status.in_(["queued","processing"]))).all()
+        for doc in pending:
+            try:
+                job=Job.fetch(doc.ingestion_job_id,connection=job_queue("ingestion").connection) if doc.ingestion_job_id else None
+                state=job.get_status(refresh=True).value if job else "missing"
+                if state in {"queued","started","deferred","scheduled"}: continue
+            except Exception: state="missing"
+            doc.status="queued";doc.stage="queued";doc.progress=0
+            job=enqueue_ingestion(doc.id,retry=True);doc.ingestion_job_id=job.id;db.commit()
+    except Exception as exc:
+        app.state.ingestion_recovery_error=str(exc)[:300]
+    finally: db.close()
     yield
 
 app=FastAPI(title=settings.app_name,version="0.2.0",lifespan=lifespan)
