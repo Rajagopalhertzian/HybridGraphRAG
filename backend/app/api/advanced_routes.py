@@ -240,8 +240,9 @@ def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depend
         try: require_document_access(db,doc,user,"read");indexed_ids.append(doc.id)
         except HTTPException: continue
     if payload.document_ids and not set(payload.document_ids).issubset(set(indexed_ids)): raise HTTPException(400,"Evaluation document filter contains non-indexed or unauthorized documents")
+    eval_document_ids=payload.document_ids if payload.document_ids else indexed_ids
     run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
-        document_ids_json=json.dumps(payload.document_ids),model_name=settings.groq_model,
+        document_ids_json=json.dumps(eval_document_ids),model_name=settings.groq_model,
         dataset_version=d.version,build_version=settings.code_version)
     db.add(run); db.flush();audit(db,user,workspace_id,"evaluation.created","evaluation",run.id,{"dataset_id":d.id,"dataset_version":d.version});db.commit()
     try: enqueue_evaluation(run.id)
