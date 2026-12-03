@@ -6,11 +6,11 @@ from sqlalchemy import select, delete
 from sqlalchemy.orm import Session
 from rq.job import Job
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_document_access
 from app.core.config import settings
-from app.models.entities import (User, Workspace, WorkspaceMember, Document, Chunk, Conversation,
+from app.models.entities import (User, Workspace, WorkspaceMember, Document, DocumentPermission, AuditEvent, Chunk, Conversation,
     Message, GoldenDataset, GoldenCase, EvaluationRun, EvaluationResult, AnswerFeedback)
-from app.schemas import DatasetCreate, GoldenCaseCreate, EvaluationCreate, FeedbackCreate, ConversationUpdate
+from app.schemas import DatasetCreate, GoldenCaseCreate, EvaluationCreate, FeedbackCreate, ConversationUpdate, DocumentPermissionCreate
 from app.services.jobs import enqueue_ingestion, job_queue
 from app.services.graph_store import graph_search
 from app.services.retrieval import query_entities
@@ -26,7 +26,7 @@ def workspace_or_404(db, workspace_id, user):
 def owned_document(db, document_id, user):
     doc=db.get(Document,document_id)
     if not doc: raise HTTPException(404,"Document not found")
-    workspace_or_404(db,doc.workspace_id,user)
+    require_document_access(db,doc,user,"read")
     return doc
 
 def owned_dataset(db, dataset_id, user):
@@ -38,14 +38,23 @@ def owned_dataset(db, dataset_id, user):
 @router.patch("/documents/{document_id}")
 def rename_document(document_id:str, payload:dict, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
     doc=owned_document(db,document_id,user)
+    require_document_access(db,doc,user,"write")
+    workspace=db.get(Workspace,doc.workspace_id)
+    if doc.uploaded_by!=user.id and (not workspace or workspace.owner_id!=user.id): raise HTTPException(403,"Only document owner/uploader can manage document settings")
     name=str(payload.get("filename","")).strip()
     if not name or len(name)>255: raise HTTPException(422,"filename must be 1–255 characters")
-    doc.filename=Path(name).name; db.commit()
+    doc.filename=Path(name).name
+    access_mode=payload.get("access_mode")
+    if access_mode is not None:
+        if access_mode not in {"workspace","restricted"}: raise HTTPException(422,"access_mode must be workspace or restricted")
+        doc.access_mode=access_mode
+    db.commit()
     return {"id":doc.id,"filename":doc.filename}
 
 @router.post("/documents/{document_id}/retry")
 def retry_document(document_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
     doc=owned_document(db,document_id,user)
+    require_document_access(db,doc,user,"write")
     if doc.status=="processing": raise HTTPException(409,"Document is already processing")
     doc.status="queued"; doc.stage="queued"; doc.progress=0; doc.error=None; db.commit()
     try:
@@ -78,9 +87,14 @@ def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None
     if document_id:
         doc=owned_document(db,document_id,user)
         if doc.workspace_id!=workspace_id: raise HTTPException(404,"Document not found")
+        require_document_access(db,doc,user,"read")
         if doc.status!="indexed": raise HTTPException(409,"Graph is available only after document indexing completes")
     names=query_entities(q) if q else []
-    indexed=db.scalars(select(Document.id).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
+    indexed_docs=db.scalars(select(Document).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
+    indexed=[]
+    for indexed_doc in indexed_docs:
+        try: require_document_access(db,indexed_doc,user,"read"); indexed.append(indexed_doc.id)
+        except HTTPException: continue
     scope=[document_id] if document_id else indexed
     claims=graph_search(workspace_id,names,limit=300,document_ids=scope,depth=depth)
     if not claims:
@@ -215,6 +229,8 @@ def export_dataset(dataset_id:str,format:str="jsonl",db:Session=Depends(get_db),
 def start_evaluation(workspace_id:str,payload:EvaluationCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
     workspace_or_404(db,workspace_id,user); d=owned_dataset(db,payload.dataset_id,user)
     if d.workspace_id!=workspace_id: raise HTTPException(400,"Dataset belongs to another workspace")
+    indexed_ids=db.scalars(select(Document.id).where(Document.workspace_id==workspace_id,Document.status=="indexed")).all()
+    if payload.document_ids and not set(payload.document_ids).issubset(set(indexed_ids)): raise HTTPException(400,"Evaluation document filter contains non-indexed or foreign documents")
     run=EvaluationRun(workspace_id=workspace_id,dataset_id=d.id,created_by=user.id,top_k=payload.top_k,
         document_ids_json=json.dumps(payload.document_ids),model_name=settings.groq_model,
         dataset_version=d.version,build_version=settings.code_version)
@@ -283,3 +299,42 @@ def export_evaluation(run_id:str,format:str="json",db:Session=Depends(get_db),us
     output=io.StringIO();writer=csv.DictWriter(output,fieldnames=fields);writer.writeheader();writer.writerows(flattened)
     return Response(output.getvalue(),media_type="text/csv",
         headers={"Content-Disposition":f'attachment; filename="evaluation-{run.id}.csv"'})
+
+def can_manage_document(db,doc,user):
+    workspace=db.get(Workspace,doc.workspace_id)
+    return doc.uploaded_by==user.id or bool(workspace and workspace.owner_id==user.id)
+
+@router.get("/documents/{document_id}/permissions")
+def list_document_permissions(document_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    doc=owned_document(db,document_id,user)
+    if not can_manage_document(db,doc,user): raise HTTPException(403,"Only document owner/uploader can view ACL grants")
+    grants=db.scalars(select(DocumentPermission).where(DocumentPermission.document_id==doc.id)).all()
+    return [{"user_id":g.user_id,"permission":g.permission,"created_at":g.created_at} for g in grants]
+
+@router.post("/documents/{document_id}/permissions")
+def grant_document_permission(document_id:str,payload:DocumentPermissionCreate,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    doc=owned_document(db,document_id,user)
+    if not can_manage_document(db,doc,user): raise HTTPException(403,"Only document owner/uploader can manage ACL grants")
+    member=db.scalar(select(WorkspaceMember).where(WorkspaceMember.workspace_id==doc.workspace_id,WorkspaceMember.user_id==payload.user_id))
+    if not member: raise HTTPException(404,"User is not a member of this workspace")
+    grant=db.scalar(select(DocumentPermission).where(DocumentPermission.document_id==doc.id,DocumentPermission.user_id==payload.user_id))
+    if grant: grant.permission=payload.permission
+    else: db.add(DocumentPermission(document_id=doc.id,user_id=payload.user_id,permission=payload.permission))
+    doc.access_mode="restricted";db.commit()
+    return {"document_id":doc.id,"user_id":payload.user_id,"permission":payload.permission,"access_mode":doc.access_mode}
+
+@router.delete("/documents/{document_id}/permissions/{target_user_id}")
+def revoke_document_permission(document_id:str,target_user_id:str,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    doc=owned_document(db,document_id,user)
+    if not can_manage_document(db,doc,user): raise HTTPException(403,"Only document owner/uploader can manage ACL grants")
+    grant=db.scalar(select(DocumentPermission).where(DocumentPermission.document_id==doc.id,DocumentPermission.user_id==target_user_id))
+    if grant: db.delete(grant);db.commit()
+    return {"revoked":True}
+
+@router.get("/workspaces/{workspace_id}/audit")
+def workspace_audit(workspace_id:str,limit:int=100,db:Session=Depends(get_db),user:User=Depends(get_current_user)):
+    workspace_or_404(db,workspace_id,user)
+    rows=db.scalars(select(AuditEvent).where(AuditEvent.workspace_id==workspace_id).order_by(AuditEvent.created_at.desc()).limit(max(1,min(limit,500)))).all()
+    return [{"id":e.id,"user_id":e.user_id,"action":e.action,"resource_type":e.resource_type,"resource_id":e.resource_id,
+        "metadata":json.loads(e.metadata_json),"created_at":e.created_at} for e in rows]
+
