@@ -6,3 +6,5 @@
 .graph-canvas{width:100%;height:auto;max-height:520px;background:#0c1426;border:1px solid #293752;border-radius:12px;margin:10px 0}.graph-canvas line{stroke:#52658d;stroke-width:2}.graph-canvas text{fill:#aebfe0;font-size:11px;text-anchor:middle;pointer-events:none}.graph-canvas circle{fill:#263a67;stroke:#8fa3ff;stroke-width:2;cursor:pointer}.graph-canvas g[role=button]:hover circle{fill:#425b99}.graph-canvas g:focus{outline:none}.graph-canvas g:focus circle{stroke:#fff;stroke-width:4}
 
 .audit-heading{margin-top:26px}.audit-row{border-top:1px solid #293752;padding:10px 0}.audit-row strong{display:block;font-size:12px}.audit-row small{display:block;color:#879bbd;font-size:10px;margin-top:4px}.depth-control{display:flex;align-items:center;gap:6px;color:#93a2bf;font-size:12px}.depth-control select{width:auto;padding:7px}
+
+.version-history{display:flex;gap:7px;align-items:center;flex-wrap:wrap;margin:12px 0}.version-history strong{font-size:11px;color:#9eb0cf;margin-right:4px}
