@@ -32,6 +32,7 @@ def upsert_chunks(workspace_id: str, document_id: str, chunks: list[dict]):
     client().upsert(collection_name=settings.qdrant_collection, points=points)
 
 def search(workspace_id: str, query: str, limit: int = 8, document_ids: list[str] | None = None):
+    if document_ids is not None and not document_ids: return []
     vector = embed([query])[0]
     conditions = [models.FieldCondition(key="workspace_id", match=models.MatchValue(value=workspace_id))]
     if document_ids:
