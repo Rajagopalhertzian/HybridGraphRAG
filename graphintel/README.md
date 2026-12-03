@@ -1,6 +1,6 @@
-# GraphRag
+# HybridGraphRAG
 
-Multi-tenant enterprise document intelligence starter using FastAPI, React, Qdrant, Neo4j, PostgreSQL, Groq and Docker Compose.
+Multi-tenant HybridGraphRAG platform foundation using FastAPI, React, Qdrant, Neo4j, PostgreSQL, Groq and Docker Compose.
 
 ## Included
 - JWT register/login and workspace membership
@@ -13,7 +13,7 @@ Multi-tenant enterprise document intelligence starter using FastAPI, React, Qdra
 - Docker Compose infrastructure and basic tests
 
 ## Important scope note
-This is a runnable engineering foundation, not a production-complete GraphRAG release. Global GraphRAG community detection/map-reduce, durable Modal worker orchestration, full refresh-token lifecycle, advanced entity resolution, migrations, comprehensive evaluation and production security hardening remain planned milestones. The current local ingestion uses FastAPI BackgroundTasks and is not durable across process termination.
+This is a runnable engineering foundation, not yet a production-complete HybridGraphRAG release. Global GraphRAG community detection/map-reduce, durable Modal worker orchestration, full refresh-token lifecycle, advanced entity resolution, migrations, comprehensive evaluation and production security hardening remain planned milestones. The current local ingestion uses FastAPI BackgroundTasks and is not durable across process termination.
 
 ## Quick start
 1. Copy `.env.example` to `.env`.
