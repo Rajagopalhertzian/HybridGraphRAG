@@ -16,7 +16,7 @@ def enqueue_ingestion(document_id: str, *, retry: bool = False):
     queue = job_queue("ingestion")
     return queue.enqueue(
         "app.worker.process_document_job", document_id,
-        job_id=f"ingest:{document_id}:{uuid.uuid4().hex}",
+        job_id=f"ingest-{document_id}-{uuid.uuid4().hex}",
         job_timeout=settings.job_timeout_seconds,
         result_ttl=86400, failure_ttl=604800,
         retry=Retry(max=3, interval=[10,30,90]),
@@ -25,6 +25,6 @@ def enqueue_ingestion(document_id: str, *, retry: bool = False):
 def enqueue_evaluation(run_id: str):
     return job_queue("evaluation").enqueue(
         "app.worker.process_evaluation_job", run_id,
-        job_id=f"evaluation:{run_id}", job_timeout=settings.evaluation_timeout_seconds,
+        job_id=f"evaluation-{run_id}", job_timeout=settings.evaluation_timeout_seconds,
         result_ttl=86400, failure_ttl=604800,
     )
