@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import get_current_user, hash_password, verify_password, create_access_token
-from app.models.entities import User, Workspace, WorkspaceMember, Document, Conversation, Message
+from app.models.entities import User, Workspace, WorkspaceMember, Document, Chunk, Conversation, Message
 from app.schemas import RegisterRequest, LoginRequest, TokenResponse, WorkspaceCreate, WorkspaceResponse, ChatRequest, ChatResponse, Citation
 from app.core.config import settings
 from app.services.jobs import enqueue_ingestion
@@ -143,7 +143,7 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     graph_evidence = []
     for claim in claims:
         doc = db.get(Document, claim.get("document_id"))
-        chunk = db.get(__import__("app.models.entities", fromlist=["Chunk"]).Chunk, claim.get("chunk_id"))
+        chunk = db.get(Chunk, claim.get("chunk_id"))
         if doc and chunk and doc.status == "indexed" and doc.workspace_id == workspace_id:
             graph_evidence.append({"subject":claim.get("subject"),"predicate":claim.get("predicate"),
                 "object":claim.get("object"),"document_id":doc.id,"filename":doc.filename,
