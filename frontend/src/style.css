@@ -12,3 +12,5 @@
 .chunk.selected{background:#1b3155;border:1px solid #7f99f6;border-radius:9px;padding:12px;margin:8px 0;scroll-margin:30px}
 
 .compare-controls{display:grid;grid-template-columns:1fr 1fr auto;gap:7px;margin:12px 0}.compare-controls select{min-width:0}@media(max-width:600px){.compare-controls{grid-template-columns:1fr}}
+
+.graph-canvas g[role="button"]{cursor:pointer}.graph-canvas g.selected-node circle{stroke:#f3c969;stroke-width:4}.graph-canvas g[role="button"]:focus{outline:none}.graph-canvas line{stroke:#52658e;stroke-width:1.5}.graph-canvas text{fill:#b8c7e4;font-size:10px;text-anchor:middle;pointer-events:none}.graph-canvas circle{fill:#25375d;stroke:#8297d7;stroke-width:2}.graph-canvas g[role="button"] text{fill:#f0f4ff;font-size:11px}.graph-quote{font-size:11px;color:#b5c6e4;line-height:1.5;margin:8px 0;white-space:normal}.source-link{color:#9aafff;font-size:11px;margin-top:4px}.relation{cursor:pointer;text-align:left}
