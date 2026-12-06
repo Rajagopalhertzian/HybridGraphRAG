@@ -214,7 +214,7 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         if doc and chunk and chunk.document_id==doc.id and doc.status=="indexed" and doc.workspace_id==workspace_id:
             graph_evidence.append({"subject":claim.get("subject"),"predicate":claim.get("predicate"),
                 "object":claim.get("object"),"document_id":doc.id,"filename":doc.filename,
-                "page_number":chunk.page_number,"chunk_id":chunk.id,"path_entities":claim.get("path_entities",[]),
+                "page_number":chunk.page_number,"chunk_id":chunk.id,"source_excerpt":chunk.text[:420],"path_entities":claim.get("path_entities",[]),
                 "hop_count":claim.get("hop_count",1),"subquery_index":claim.get("subquery_index",1),
                 "subquery":claim.get("subquery",payload.question)})
             citations.append(Citation(citation_type="graph",citation_label=f"G{len(graph_evidence)}",
@@ -234,8 +234,8 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     db.commit(); db.refresh(assistant_message)
     context_chars=sum(len(x.get("text","")) for x in evidence)+sum(len(str(x)) for x in graph_evidence)
     trace={"mode":payload.retrieval_mode,"effective_mode":effective_mode,"planner":retrieval_plan,"workspace_id":workspace_id,"document_filter":allowed_ids,"graph_depth":payload.graph_depth,
-        "vector_candidates":retrieval_details.get("vector_candidates",[]),
-        "lexical_candidates":retrieval_details.get("lexical_candidates",[]),
+        "vector_candidates":list(dict.fromkeys(retrieval_details.get("vector_candidates",[])))[:40],
+        "lexical_candidates":list(dict.fromkeys(retrieval_details.get("lexical_candidates",[])))[:40],
         "rrf_results":retrieval_details.get("rrf_results",[]),
         "graph_claims":graph_evidence,"decomposition":{"enabled":len(decomposition)>1,"subqueries":subquery_traces},
         "evidence_paths":[{"subquery_index":g.get("subquery_index"),"subquery":g.get("subquery"),
