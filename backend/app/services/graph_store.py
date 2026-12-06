@@ -114,13 +114,13 @@ def graph_quality_metrics(workspace_id: str, document_ids: list[str], pair_limit
                 "count(DISTINCT c.document_id) AS documents_with_claims, "
                 "count(DISTINCT [c.document_id,c.chunk_id]) AS source_pairs, "
                 "count(DISTINCT c.subject) + count(DISTINCT c.object) AS entity_mentions, "
-                "count(c.document_id) AS claims_with_document, count(c.chunk_id) AS claims_with_chunk",
+                "count(c.document_id) AS claims_with_document, count(c.chunk_id) AS claims_with_chunk, count(CASE WHEN c.document_id IS NOT NULL AND c.chunk_id IS NOT NULL THEN 1 END) AS claims_with_both",
                 ws=workspace_id, docs=document_ids).single()
             pairs = [dict(row) for row in session.run(
                 "MATCH (c:Claim {workspace_id:$ws}) WHERE c.document_id IN $docs "
                 "AND c.document_id IS NOT NULL AND c.chunk_id IS NOT NULL "
                 "RETURN DISTINCT c.document_id AS document_id,c.chunk_id AS chunk_id "
-                "LIMIT $limit", ws=workspace_id, docs=document_ids, limit=pair_limit + 1)]
+                "ORDER BY document_id,chunk_id LIMIT $limit", ws=workspace_id, docs=document_ids, limit=pair_limit + 1)]
         data = dict(stats) if stats else {}
         data["source_pairs_sample"] = pairs[:pair_limit]
         data["sampled"] = len(pairs) > pair_limit
