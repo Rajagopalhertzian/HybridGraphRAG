@@ -183,7 +183,7 @@ def workspace_graph_quality(workspace_id:str, db:Session=Depends(get_db), user:U
     linked_docs=int(raw.get("documents_with_claims",0))
     pair_count=len(pairs)
     document_ids_count=int(raw.get("claims_with_document",0))
-    chunk_ids_count=int(raw.get("claims_with_chunk",0))
+    chunk_ids_count=int(raw.get("claims_with_chunk",0))\n    both_ids_count=int(raw.get("claims_with_both",0))
     return {
         "indexed_document_count":len(visible_docs),
         "documents_with_graph_claims":linked_docs,
@@ -195,7 +195,7 @@ def workspace_graph_quality(workspace_id:str, db:Session=Depends(get_db), user:U
         "source_pair_count":source_pairs,
         "claims_with_document_id":document_ids_count,
         "claims_with_chunk_id":chunk_ids_count,
-        "structural_provenance_rate":round(min(document_ids_count,chunk_ids_count)/claims,4) if claims else 0.0,
+        "structural_provenance_rate":round(both_ids_count/claims,4) if claims else 0.0,
         "source_pair_verification":{"checked_pairs":pair_count,"verified_pairs":valid_pairs,
             "verified_rate":round(valid_pairs/pair_count,4) if pair_count else 0.0,
             "sampled":bool(raw.get("sampled",False)),"sample_limit":20000},
