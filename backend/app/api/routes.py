@@ -10,6 +10,7 @@ from app.schemas import RegisterRequest, LoginRequest, TokenResponse, WorkspaceC
 from app.core.config import settings
 from app.services.jobs import enqueue_ingestion
 from app.services.retrieval import retrieve, query_entities
+from app.services.query_planner import plan_retrieval
 from app.services.graph_store import graph_search, delete_document_claims
 from app.services.generation import generate_answer
 from app.services.vector_store import delete_document as delete_vectors
@@ -140,17 +141,19 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         if not set(payload.document_ids).issubset(set(allowed_ids)):
             raise HTTPException(400, "One or more selected documents are not indexed or permitted in this workspace")
         allowed_ids=payload.document_ids
+    retrieval_plan = plan_retrieval(payload.question, payload.retrieval_mode)
+    effective_mode = retrieval_plan["selected_mode"]
     retrieval_details={}
-    if payload.retrieval_mode=="graph": evidence=[]
+    if effective_mode=="graph": evidence=[]
     else: evidence,retrieval_details=retrieve(db,workspace_id,payload.question,payload.top_k,
-        mode="vector" if payload.retrieval_mode=="vector" else "hybrid",document_ids=allowed_ids,include_trace=True)
+        mode="vector" if effective_mode=="vector" else "hybrid",document_ids=allowed_ids,include_trace=True)
     claims = []
-    if payload.retrieval_mode in {"graph", "hybrid"}:
+    if retrieval_plan["include_graph"]:
         try:
             claims = graph_search(workspace_id, query_entities(payload.question), document_ids=allowed_ids, depth=payload.graph_depth)
         except Exception:
             claims = []
-    if payload.retrieval_mode == "graph":
+    if effective_mode == "graph":
         evidence = []
     answer = generate_answer(payload.question, evidence, claims)
     citations = [Citation(citation_type="vector",citation_label=f"S{i}",document_id=e["document_id"],
@@ -178,19 +181,19 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
     db.add(Message(conversation_id=conversation.id, role="user", content=payload.question))
     assistant_message=Message(conversation_id=conversation.id, role="assistant", content=answer)
     db.add(assistant_message); db.flush()
-    audit(db,user,workspace_id,"chat.answered","conversation",conversation.id,{"retrieval_mode":payload.retrieval_mode,"source_count":len(evidence)+len(graph_evidence)})
+    audit(db,user,workspace_id,"chat.answered","conversation",conversation.id,{"retrieval_mode":payload.retrieval_mode,"effective_mode":effective_mode,"source_count":len(evidence)+len(graph_evidence)})
     db.commit(); db.refresh(assistant_message)
     context_chars=sum(len(x.get("text","")) for x in evidence)+sum(len(str(x)) for x in graph_evidence)
-    trace={"mode":payload.retrieval_mode,"workspace_id":workspace_id,"document_filter":allowed_ids,"graph_depth":payload.graph_depth,
+    trace={"mode":payload.retrieval_mode,"effective_mode":effective_mode,"planner":retrieval_plan,"workspace_id":workspace_id,"document_filter":allowed_ids,"graph_depth":payload.graph_depth,
         "vector_candidates":retrieval_details.get("vector_candidates",[]),
         "lexical_candidates":retrieval_details.get("lexical_candidates",[]),
         "rrf_results":retrieval_details.get("rrf_results",[]),
         "graph_claims":graph_evidence,"final_context_sources":len(evidence)+len(graph_evidence),
         "estimated_context_tokens":context_chars//4,"latency_ms":round((time.perf_counter()-started)*1000,2)}
-    strategy=([payload.retrieval_mode] if payload.retrieval_mode=="graph" else
-        ["dense"]+(["bm25"] if payload.retrieval_mode=="hybrid" else [])+(["graph"] if claims else []))
+    strategy=(["graph"] if effective_mode=="graph" else
+        ["dense"]+(["bm25","rrf"] if effective_mode=="hybrid" else [])+(["graph"] if retrieval_plan["include_graph"] and claims else []))
     return ChatResponse(answer=answer,strategy=strategy,citations=citations,
-        evidence_quality="supported" if (evidence or claims) else "insufficient_evidence",
+        evidence_quality="supported" if (evidence or graph_evidence) else "insufficient_evidence",
         conversation_id=conversation.id,message_id=assistant_message.id,graph_evidence=graph_evidence,retrieval_trace=trace)
 
 @router.get("/conversations")
