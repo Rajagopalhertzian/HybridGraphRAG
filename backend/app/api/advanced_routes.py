@@ -125,13 +125,29 @@ def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None
         return {"nodes":[],"edges":[],"message":"No graph claims match this workspace or document yet."}
     nodes={}
     edges=[]
+    # Resolve provenance only for documents the current user is allowed to read.
+    visible_docs={d.id:d for d in indexed_docs if d.id in scope}
+    chunk_ids=list({str(c.get("chunk_id")) for c in claims if c.get("chunk_id")})
+    chunk_rows=db.scalars(select(Chunk).where(Chunk.id.in_(chunk_ids))).all() if chunk_ids else []
+    chunks_by_id={c.id:c for c in chunk_rows}
     for claim in claims:
-        for name in (claim.get("subject"),claim.get("object")):
-            if name: nodes[name]={"id":name,"label":name,"source_document_id":claim.get("document_id"),"source_chunk_id":claim.get("chunk_id")}
-        edges.append({"id":f'{claim.get("chunk_id")}:{claim.get("subject")}:{claim.get("predicate")}:{claim.get("object")}',
-          "source":claim.get("subject"),"target":claim.get("object"),"label":claim.get("predicate"),
-          "document_id":claim.get("document_id"),"chunk_id":claim.get("chunk_id")})
-    return {"nodes":list(nodes.values()),"edges":edges}
+        subject=claim.get("subject"); obj=claim.get("object")
+        doc=visible_docs.get(claim.get("document_id"))
+        chunk=chunks_by_id.get(claim.get("chunk_id"))
+        source={"document_id":doc.id,"filename":doc.filename,"chunk_id":chunk.id,
+                "page_number":chunk.page_number} if doc and chunk else None
+        for name in (subject,obj):
+            if not name: continue
+            node=nodes.setdefault(name,{"id":name,"label":name,"sources":[]})
+            if source and source not in node["sources"]: node["sources"].append(source)
+        edge_id=f'{claim.get("chunk_id")}:{subject}:{claim.get("predicate")}:{obj}'
+        edges.append({"id":edge_id,"source":subject,"target":obj,"label":claim.get("predicate"),
+          "document_id":claim.get("document_id"),"filename":doc.filename if doc else None,
+          "chunk_id":claim.get("chunk_id"),"page_number":chunk.page_number if chunk else None,
+          "hop_count":claim.get("hop_count",1),"path_entities":claim.get("path_entities",[]),
+          "source_quote":chunk.text[:700] if chunk else None})
+    return {"nodes":list(nodes.values()),"edges":edges,"stats":{"entity_count":len(nodes),
+            "relationship_count":len(edges),"source_count":len(chunk_ids)}}
 
 @router.get("/workspaces/{workspace_id}/conversations")
 def list_workspace_conversations(workspace_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
