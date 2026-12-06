@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.services.jobs import enqueue_ingestion
 from app.services.retrieval import retrieve, query_entities
 from app.services.query_planner import plan_retrieval
+from app.services.query_decomposition import decompose_question
 from app.services.graph_store import graph_search, delete_document_claims
 from app.services.generation import generate_answer
 from app.services.vector_store import delete_document as delete_vectors
@@ -143,16 +144,63 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         allowed_ids=payload.document_ids
     retrieval_plan = plan_retrieval(payload.question, payload.retrieval_mode)
     effective_mode = retrieval_plan["selected_mode"]
-    retrieval_details={}
-    if effective_mode=="graph": evidence=[]
-    else: evidence,retrieval_details=retrieve(db,workspace_id,payload.question,payload.top_k,
-        mode="vector" if effective_mode=="vector" else "hybrid",document_ids=allowed_ids,include_trace=True)
-    claims = []
-    if retrieval_plan["include_graph"]:
-        try:
-            claims = graph_search(workspace_id, query_entities(payload.question), document_ids=allowed_ids, depth=payload.graph_depth)
-        except Exception:
-            claims = []
+    decomposition = (decompose_question(payload.question)
+        if retrieval_plan["include_graph"] else
+        [{"index":1,"question":payload.question,"kind":"original"}])
+    retrieval_details={"vector_candidates":[],"lexical_candidates":[],"rrf_results":[]}
+    evidence_by_chunk={}
+    claims_by_key={}
+    subquery_traces=[]
+    for subquery in decomposition:
+        query_text=subquery["question"]
+        query_evidence=[]
+        query_details={}
+        if effective_mode!="graph":
+            query_evidence,query_details=retrieve(db,workspace_id,query_text,payload.top_k,
+                mode="vector" if effective_mode=="vector" else "hybrid",
+                document_ids=allowed_ids,include_trace=True)
+            for key in ("vector_candidates","lexical_candidates"):
+                retrieval_details[key].extend(query_details.get(key,[]))
+            for rank,item in enumerate(query_evidence,1):
+                cid=str(item["chunk_id"])
+                existing=evidence_by_chunk.get(cid)
+                # Reciprocal rank fusion across decomposition steps.
+                item_score=1.0/(60+rank)
+                if existing:
+                    existing["score"]+=item_score
+                    existing.setdefault("matched_subqueries",[]).append(subquery["index"])
+                else:
+                    item=dict(item)
+                    item["score"]=item_score
+                    item["matched_subqueries"]=[subquery["index"]]
+                    evidence_by_chunk[cid]=item
+        query_claims=[]
+        if retrieval_plan["include_graph"]:
+            try:
+                query_claims=graph_search(workspace_id,query_entities(query_text),
+                    document_ids=allowed_ids,depth=payload.graph_depth)
+            except Exception:
+                query_claims=[]
+            for claim in query_claims:
+                claim=dict(claim)
+                claim["subquery_index"]=subquery["index"]
+                claim["subquery"]=query_text
+                key=(claim.get("document_id"),claim.get("chunk_id"),claim.get("subject"),
+                     claim.get("predicate"),claim.get("object"))
+                current=claims_by_key.get(key)
+                if current is None or claim.get("hop_count",1)<current.get("hop_count",99):
+                    claims_by_key[key]=claim
+        subquery_traces.append({
+            "index":subquery["index"],"kind":subquery["kind"],"question":query_text,
+            "dense_candidate_count":len(query_details.get("vector_candidates",[])),
+            "lexical_candidate_count":len(query_details.get("lexical_candidates",[])),
+            "graph_claim_count":len(query_claims),
+        })
+    evidence=sorted(evidence_by_chunk.values(),key=lambda item:item.get("score",0),reverse=True)[:payload.top_k]
+    retrieval_details["rrf_results"]=[
+        {"chunk_id":item["chunk_id"],"rrf_score":item.get("score"),
+         "matched_subqueries":item.get("matched_subqueries",[])} for item in evidence]
+    claims=list(claims_by_key.values())
     if effective_mode == "graph":
         evidence = []
     answer = generate_answer(payload.question, evidence, claims)
@@ -167,7 +215,8 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
             graph_evidence.append({"subject":claim.get("subject"),"predicate":claim.get("predicate"),
                 "object":claim.get("object"),"document_id":doc.id,"filename":doc.filename,
                 "page_number":chunk.page_number,"chunk_id":chunk.id,"path_entities":claim.get("path_entities",[]),
-                "hop_count":claim.get("hop_count",1)})
+                "hop_count":claim.get("hop_count",1),"subquery_index":claim.get("subquery_index",1),
+                "subquery":claim.get("subquery",payload.question)})
             citations.append(Citation(citation_type="graph",citation_label=f"G{len(graph_evidence)}",
                 document_id=doc.id,filename=doc.filename,page_number=chunk.page_number,chunk_id=chunk.id,
                 quote=f'{claim.get("subject")} —{claim.get("predicate")}→ {claim.get("object")}'))
@@ -188,7 +237,11 @@ def chat(workspace_id: str, payload: ChatRequest, db: Session = Depends(get_db),
         "vector_candidates":retrieval_details.get("vector_candidates",[]),
         "lexical_candidates":retrieval_details.get("lexical_candidates",[]),
         "rrf_results":retrieval_details.get("rrf_results",[]),
-        "graph_claims":graph_evidence,"final_context_sources":len(evidence)+len(graph_evidence),
+        "graph_claims":graph_evidence,"decomposition":{"enabled":len(decomposition)>1,"subqueries":subquery_traces},
+        "evidence_paths":[{"subquery_index":g.get("subquery_index"),"subquery":g.get("subquery"),
+            "entities":g.get("path_entities",[]),"hop_count":g.get("hop_count"),
+            "source_chunk_id":g.get("chunk_id"),"source_document_id":g.get("document_id")}
+            for g in graph_evidence],"final_context_sources":len(evidence)+len(graph_evidence),
         "estimated_context_tokens":context_chars//4,"latency_ms":round((time.perf_counter()-started)*1000,2)}
     strategy=(["graph"] if effective_mode=="graph" else
         ["dense"]+(["bm25","rrf"] if effective_mode=="hybrid" else [])+(["graph"] if retrieval_plan["include_graph"] and claims else []))
