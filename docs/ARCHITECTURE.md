@@ -43,3 +43,10 @@ RAGAS metrics use the configured Groq model as judge and FastEmbed for embedding
 ## Reliability boundary
 
 This architecture includes durable local job handling and automated tests, but deployment readiness depends on live infrastructure validation, real service credentials, durable file storage, RAGAS quota/cost controls and operational worker supervision. Chat is currently request/response rather than token-streamed; global graph community summarization and candidate-question generation are not implemented.
+
+
+## Adaptive retrieval planner
+
+Chat supports an `adaptive` retrieval mode alongside explicit `vector`, `graph`, and `hybrid` modes. The planner is deterministic and transparent: relationship/multi-hop questions select hybrid retrieval plus bounded graph traversal; exact terms and identifiers select hybrid BM25+dense fusion; conceptual questions select dense vector retrieval; broad questions use the available hybrid and graph evidence components.
+
+The API response `retrieval_trace.planner` reports the query category, selected mode, routing reason, and execution stages. Explicit user-selected modes are preserved. This initial planner is a lexical heuristic, not an LLM router, and broad queries do not yet use community-summary retrieval. Evaluate the routing against the workspace's golden dataset before treating it as optimal.
