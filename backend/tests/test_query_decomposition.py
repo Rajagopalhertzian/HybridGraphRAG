@@ -5,7 +5,7 @@ def test_multi_interrogative_question_produces_context_and_subqueries():
     parts = decompose_question("Which company acquired Acme, and who founded Acme?")
     assert len(parts) >= 2
     assert parts[0]["kind"] == "context"
-    assert any("who founded Acme" in item["question"].lower() for item in parts)
+    assert any("who founded acme" in item["question"].lower() for item in parts)
 
 
 def test_simple_question_is_not_artificially_split():
