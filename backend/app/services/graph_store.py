@@ -112,7 +112,7 @@ def graph_quality_metrics(workspace_id: str, document_ids: list[str], pair_limit
                 "RETURN count(c) AS claims, "
                 "count(DISTINCT [c.document_id,c.chunk_id,c.subject,c.predicate,c.object]) AS unique_claims, "
                 "count(DISTINCT c.document_id) AS documents_with_claims, "
-                "count(DISTINCT [c.document_id,c.chunk_id]) AS source_pairs, "
+                "count(DISTINCT CASE WHEN c.document_id IS NOT NULL AND c.chunk_id IS NOT NULL THEN [c.document_id,c.chunk_id] END) AS source_pairs, "
                 "count(DISTINCT c.subject) + count(DISTINCT c.object) AS entity_mentions, "
                 "count(c.document_id) AS claims_with_document, count(c.chunk_id) AS claims_with_chunk, count(CASE WHEN c.document_id IS NOT NULL AND c.chunk_id IS NOT NULL THEN 1 END) AS claims_with_both",
                 ws=workspace_id, docs=document_ids).single()
