@@ -14,3 +14,13 @@
 .compare-controls{display:grid;grid-template-columns:1fr 1fr auto;gap:7px;margin:12px 0}.compare-controls select{min-width:0}@media(max-width:600px){.compare-controls{grid-template-columns:1fr}}
 
 .graph-canvas g[role="button"]{cursor:pointer}.graph-canvas g.selected-node circle{stroke:#f3c969;stroke-width:4}.graph-canvas g[role="button"]:focus{outline:none}.graph-canvas line{stroke:#52658e;stroke-width:1.5}.graph-canvas text{fill:#b8c7e4;font-size:10px;text-anchor:middle;pointer-events:none}.graph-canvas circle{fill:#25375d;stroke:#8297d7;stroke-width:2}.graph-canvas g[role="button"] text{fill:#f0f4ff;font-size:11px}.graph-quote{font-size:11px;color:#b5c6e4;line-height:1.5;margin:8px 0;white-space:normal}.source-link{color:#9aafff;font-size:11px;margin-top:4px}.relation{cursor:pointer;text-align:left}
+
+
+/* Explainable multi-hop query trace */
+.trace-decomposition,.trace-paths{margin:14px 0;padding:12px;border:1px solid var(--border,#2b3442);border-radius:10px}
+.trace-decomposition h3,.trace-paths h3{margin:0 0 10px;font-size:14px}
+.trace-step{padding:10px 0;border-top:1px solid var(--border,#2b3442)}
+.trace-step:first-of-type{border-top:0}
+.trace-step p{margin:6px 0;overflow-wrap:anywhere}
+.trace-step small{display:block;color:var(--muted,#9aa4b2);font-size:12px;margin:3px 0}
+.trace-step button{margin-top:8px}
