@@ -24,7 +24,7 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=3, max_length=8000)
     top_k: int = Field(default=6, ge=1, le=20)
     conversation_id: str | None = None
-    retrieval_mode: Literal["vector", "graph", "hybrid"] = "hybrid"
+    retrieval_mode: Literal["adaptive", "vector", "graph", "hybrid"] = "hybrid"
     document_ids: list[str] | None = None
     graph_depth: int = Field(default=2, ge=1, le=3)
 
