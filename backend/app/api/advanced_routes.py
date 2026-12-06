@@ -12,7 +12,7 @@ from app.models.entities import (User, Workspace, WorkspaceMember, Document, Doc
     Message, GoldenDataset, GoldenDatasetVersion, GoldenCase, EvaluationRun, EvaluationResult, AnswerFeedback)
 from app.schemas import DatasetCreate, GoldenCaseCreate, EvaluationCreate, FeedbackCreate, ConversationUpdate, DocumentPermissionCreate
 from app.services.jobs import enqueue_ingestion, job_queue
-from app.services.graph_store import graph_search
+from app.services.graph_store import graph_search, graph_quality_metrics
 from app.services.retrieval import query_entities
 
 router=APIRouter()
@@ -148,6 +148,59 @@ def workspace_graph(workspace_id:str, document_id:str|None=None, q:str|None=None
           "source_quote":chunk.text[:700] if chunk else None})
     return {"nodes":list(nodes.values()),"edges":edges,"stats":{"entity_count":len(nodes),
             "relationship_count":len(edges),"source_count":len(chunk_ids)}}
+
+
+@router.get("/workspaces/{workspace_id}/graph/quality")
+def workspace_graph_quality(workspace_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
+    """Workspace-scoped graph health metrics; never include inaccessible document IDs."""
+    workspace_or_404(db,workspace_id,user)
+    indexed_docs=db.scalars(select(Document).where(
+        Document.workspace_id==workspace_id,Document.status=="indexed")).all()
+    visible_docs=[]
+    for doc in indexed_docs:
+        try:
+            require_document_access(db,doc,user,"read")
+            visible_docs.append(doc)
+        except HTTPException:
+            continue
+    ids=[doc.id for doc in visible_docs]
+    try:
+        raw=graph_quality_metrics(workspace_id,ids)
+    except Exception as exc:
+        raise HTTPException(503,"Graph quality metrics are temporarily unavailable") from exc
+    pairs=raw.get("source_pairs_sample",[])
+    pair_chunk_ids={str(p.get("chunk_id")) for p in pairs}
+    chunks=db.scalars(select(Chunk).where(Chunk.id.in_(pair_chunk_ids))).all() if pair_chunk_ids else []
+    chunks_by_id={str(c.id):c for c in chunks}
+    docs_by_id={str(d.id):d for d in visible_docs}
+    valid_pairs=sum(1 for p in pairs if str(p.get("document_id")) in docs_by_id
+        and str(p.get("chunk_id")) in chunks_by_id
+        and chunks_by_id[str(p.get("chunk_id"))].document_id==str(p.get("document_id"))
+        and chunks_by_id[str(p.get("chunk_id"))].workspace_id==workspace_id)
+    claims=int(raw.get("claims",0))
+    unique_claims=int(raw.get("unique_claims",0))
+    source_pairs=int(raw.get("source_pairs",0))
+    linked_docs=int(raw.get("documents_with_claims",0))
+    pair_count=len(pairs)
+    document_ids_count=int(raw.get("claims_with_document",0))
+    chunk_ids_count=int(raw.get("claims_with_chunk",0))
+    return {
+        "indexed_document_count":len(visible_docs),
+        "documents_with_graph_claims":linked_docs,
+        "document_graph_coverage":round(linked_docs/len(visible_docs),4) if visible_docs else 0.0,
+        "claim_count":claims,
+        "unique_claim_count":unique_claims,
+        "duplicate_claim_rate":round(max(0,claims-unique_claims)/claims,4) if claims else 0.0,
+        "entity_mention_count":int(raw.get("entity_mentions",0)),
+        "source_pair_count":source_pairs,
+        "claims_with_document_id":document_ids_count,
+        "claims_with_chunk_id":chunk_ids_count,
+        "structural_provenance_rate":round(min(document_ids_count,chunk_ids_count)/claims,4) if claims else 0.0,
+        "source_pair_verification":{"checked_pairs":pair_count,"verified_pairs":valid_pairs,
+            "verified_rate":round(valid_pairs/pair_count,4) if pair_count else 0.0,
+            "sampled":bool(raw.get("sampled",False)),"sample_limit":20000},
+        "method_note":"These are observable integrity/coverage indicators, not an LLM-judged quality score. Source-pair validation is sampled when graph size exceeds the limit."
+    }
 
 @router.get("/workspaces/{workspace_id}/conversations")
 def list_workspace_conversations(workspace_id:str, db:Session=Depends(get_db), user:User=Depends(get_current_user)):
