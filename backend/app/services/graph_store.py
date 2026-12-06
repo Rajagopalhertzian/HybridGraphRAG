@@ -95,3 +95,35 @@ def delete_document_claims(document_id: str):
             session.run('MATCH (e:Entity) WHERE NOT (e)-[:SUBJECT_OF|OBJECT_OF]-() DETACH DELETE e')
     finally:
         driver.close()
+
+
+def graph_quality_metrics(workspace_id: str, document_ids: list[str], pair_limit: int = 20000) -> dict:
+    """Return observable graph-quality counters scoped to permitted indexed documents."""
+    if not document_ids:
+        return {"claims": 0, "unique_claims": 0, "documents_with_claims": 0,
+                "source_pairs": 0, "entity_mentions": 0, "claims_with_document": 0,
+                "claims_with_chunk": 0, "source_pairs_sample": [], "sampled": False}
+    driver = GraphDatabase.driver(settings.neo4j_uri,
+        auth=(settings.neo4j_username, settings.neo4j_password))
+    try:
+        with driver.session() as session:
+            stats = session.run(
+                "MATCH (c:Claim {workspace_id:$ws}) WHERE c.document_id IN $docs "
+                "RETURN count(c) AS claims, "
+                "count(DISTINCT [c.document_id,c.chunk_id,c.subject,c.predicate,c.object]) AS unique_claims, "
+                "count(DISTINCT c.document_id) AS documents_with_claims, "
+                "count(DISTINCT CASE WHEN c.document_id IS NOT NULL AND c.chunk_id IS NOT NULL THEN [c.document_id,c.chunk_id] END) AS source_pairs, "
+                "count(DISTINCT c.subject) + count(DISTINCT c.object) AS entity_mentions, "
+                "count(c.document_id) AS claims_with_document, count(c.chunk_id) AS claims_with_chunk, count(CASE WHEN c.document_id IS NOT NULL AND c.chunk_id IS NOT NULL THEN 1 END) AS claims_with_both",
+                ws=workspace_id, docs=document_ids).single()
+            pairs = [dict(row) for row in session.run(
+                "MATCH (c:Claim {workspace_id:$ws}) WHERE c.document_id IN $docs "
+                "AND c.document_id IS NOT NULL AND c.chunk_id IS NOT NULL "
+                "RETURN DISTINCT c.document_id AS document_id,c.chunk_id AS chunk_id "
+                "ORDER BY document_id,chunk_id LIMIT $limit", ws=workspace_id, docs=document_ids, limit=pair_limit + 1)]
+        data = dict(stats) if stats else {}
+        data["source_pairs_sample"] = pairs[:pair_limit]
+        data["sampled"] = len(pairs) > pair_limit
+        return data
+    finally:
+        driver.close()

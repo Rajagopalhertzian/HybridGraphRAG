@@ -57,3 +57,10 @@ The API response `retrieval_trace.planner` reports the query category, selected 
 For graph-enabled retrieval plans, the API applies conservative, rule-based decomposition to explicit multi-part questions. The original question is retained as a context-bearing retrieval step, with up to three additional interrogative clauses (four total steps). Single-part questions remain unchanged. Each step runs under the same workspace and permitted-document filter; dense/BM25 results are deduplicated and fused across steps, and graph claims are deduplicated by their source claim identity.
 
 The chat `retrieval_trace.decomposition` object reports each subquery and candidate/claim counts. `retrieval_trace.evidence_paths` and `graph_claims` record the entity path, hop count, source document/chunk, and originating subquery. The UI renders these paths and provides a source-chunk action. Decomposition is heuristic rather than LLM-based, capped to control retrieval fan-out, and should be measured against golden multi-hop questions before enabling as a default for all traffic.
+
+
+## Graph quality and provenance dashboard
+
+The workspace Graph Quality view calls `GET /api/v1/workspaces/{workspace_id}/graph/quality`. It reports indexed-document graph coverage, graph claim and unique-claim counts, structural source-ID completeness, and validation of distinct (document, chunk) source pairs against the SQL chunk/document records.
+
+The endpoint first filters indexed documents through the caller's document-read permissions and only queries graph claims for those IDs. Source-pair verification is capped at 20,000 pairs; the response identifies when sampling was applied. These are auditable integrity and coverage indicators, not an inferred single graph-quality score. A high coverage rate does not prove extraction correctness; use sampled source inspection and a gold-standard graph evaluation set for semantic precision/recall.
