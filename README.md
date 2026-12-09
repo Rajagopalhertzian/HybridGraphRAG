@@ -78,6 +78,9 @@ The RQ worker invocation is bounded by Modal's 24-hour execution window; restart
 
 ## Architecture
 
+**System design diagram:** [Open architecture diagram (Mermaid)](docs/architecture/HybridGraphRAG-system-architecture.md) · [Editable Eraser architecture](https://app.eraser.io/workspace/wEgeGSZ47vWUYA56hfTd?diagram=13bpwmT7UkD9ZFvXPvP8&layout=canvas) · [Ingestion/query sequence diagram](https://app.eraser.io/workspace/wEgeGSZ47vWUYA56hfTd?diagram=cbMLC7T_DKfrPhN9ei4-&layout=canvas)
+
+
 - PostgreSQL: users, workspaces, document/job metadata, chunks, conversations, ACLs, datasets and evaluation records.
 - Qdrant: dense embeddings with workspace/document payload filters.
 - Neo4j: workspace-scoped entities, claims and chunk provenance.
